@@ -922,3 +922,46 @@ test('Young Basilisk template (OotA stat block) shares the Basilisk portrait', a
   assert.deepEqual([gaze.save, gaze.dc, gaze.range, gaze.cost, gaze.conds], ['con', 12, 15, 'bonus', ['restrained']]);
   assert.equal(monsterArt({ name: 'Young Basilisk 2', art: y.art }).url, 'img/monsters/basilisk.jpg');
 });
+
+test('built-in maps: Basilisk Oasis (desert) and Wyvern\'s Perch (badlands) are playable', () => {
+  const BLOCKING = ['boulder', 'pillar', 'tree', 'statue'];
+  const check = (name, expect) => {
+    const preset = PRESET_MAPS.find(p => p.name === name);
+    const { map, tokens } = preset.build();
+    assert.ok(map.cells.every(row => row.length === map.width) && map.cells.length === map.height);
+    assert.equal(map.vision.ambient, 'bright', 'open sky');
+    assert.deepEqual(tokens.map(t => t.name).sort(), expect);
+    const taken = new Set();
+    const { dist } = reachable(map, preset.start[0], 9999, new Map(), 1);
+    for (const t of tokens) {
+      const n = t.size || 1;
+      for (let dr = 0; dr < n; dr++) for (let dc = 0; dc < n; dc++) {
+        const cell = map.cells[t.row + dr][t.col + dc];
+        assert.ok(cell.elevation < 4 && !BLOCKING.includes(cell.feature) && cell.terrain !== 'water', `${t.name} stands on open ground`);
+        const k = `${t.col + dc},${t.row + dr}`;
+        assert.ok(!taken.has(k), 'monsters do not overlap');
+        taken.add(k);
+      }
+      const ring = [];
+      for (let c = t.col - 1; c <= t.col + n; c++) for (let r = t.row - 1; r <= t.row + n; r++) ring.push([c, r]);
+      assert.ok(ring.some(([c, r]) => dist.has(cellKey(c, r))), `${t.name} is reachable`);
+    }
+    for (const [c, r] of preset.start) {
+      const cell = map.cells[r][c];
+      assert.ok(cell.elevation === 0 && !cell.feature, 'start cells are clear');
+    }
+    return { map, tokens };
+  };
+
+  const oasis = check('Basilisk Oasis', ['Basilisk', 'Basilisk 2', 'Young Basilisk']);
+  const cells = oasis.map.cells.flat();
+  assert.ok(cells.filter(c => c.terrain === 'sand').length > cells.length / 2, 'mostly sand');
+  assert.ok(cells.some(c => c.terrain === 'water') && cells.some(c => c.feature === 'statue'), 'an oasis and petrified victims');
+  assert.equal(oasis.tokens.find(t => t.name === 'Young Basilisk').art, 'basilisk');
+
+  const perch = check("Wyvern's Perch", ['Wyvern']);
+  const wyvern = perch.tokens[0];
+  assert.equal(wyvern.attacksPerAction, 2);
+  assert.equal(perch.map.cells[wyvern.row][wyvern.col].elevation, 3, 'the wyvern sits atop the mesa');
+  assert.ok(perch.map.cells.flat().some(c => c.feature === 'ravine'), 'a ravine');
+});
