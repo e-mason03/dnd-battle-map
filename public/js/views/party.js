@@ -8,10 +8,12 @@ import { parseDdbCharacter, extractDdbId, blankCharacter } from '../core/ddb.js'
 import { parseActionText, actionsToText } from '../core/actions.js';
 import { abilityMod, fmtMod, ABILITIES } from '../core/util.js';
 import { CONDITIONS } from '../constants.js';
-import { h, toast, openModal, confirmDialog, promptDialog, field, pickFile } from '../ui/dom.js';
+import { h, toast, openModal, confirmDialog, field, pickFile } from '../ui/dom.js';
 import { fetchDdb } from '../net.js';
 import { openInventory } from './inventory.js';
 import { rollConcentration } from './battle.js';
+import { rollDie } from '../core/dice.js';
+import { attacksFor, hitDiceFor, hitDiceOf, layOnHandsOf } from '../core/classes.js';
 
 let root;
 
@@ -55,10 +57,48 @@ function render() {
 }
 
 async function partyRest(kind) {
-  if (!await confirmDialog(kind === 'long'
-    ? 'Long rest: restore everyone to full HP and refresh all spell slots?'
-    : 'Short rest: refresh warlock pact slots? (Players can spend hit dice on their own card.)', 'Rest')) return;
+  if (kind === 'short') { shortRestDialog(Object.values(store.state.party.chars), 'all'); return; }
+  if (!await confirmDialog('Long rest: everyone returns to full HP, regains half their hit dice, spell slots and Lay on Hands, and all concentration ends?', 'Rest')) return;
   dispatch({ type: 'party.rest', id: 'all', kind });
+}
+
+// Short rest: choose how many hit dice each character spends; they're rolled
+// here (die + CON modifier each, at least 1) and travel in the op
+function shortRestDialog(chars, id) {
+  const living = chars.filter(c => !(c.conditions || []).includes('dead')).sort((a, b) => a.name.localeCompare(b.name));
+  const rows = living.map(ch => {
+    const con = abilityMod(ch.abilities?.con ?? 10);
+    const inputs = hitDiceOf(ch).map(d => {
+      const left = d.max - d.used;
+      const missing = Math.max(0, ch.maxHp - ch.hp);
+      // Suggest enough dice to cover the missing HP on average rolls
+      const guess = Math.min(left, Math.ceil(missing / Math.max(1, (d.die + 1) / 2 + con)));
+      const input = h('input', { type: 'number', min: 0, max: left, value: id === 'all' ? 0 : guess, disabled: !left, class: 'hd-input' });
+      return { d, left, input, el: h('label', { class: 'hd-pick' }, input, h('span', {}, ` d${d.die} `), h('small', { class: 'muted' }, `(${left}/${d.max} left)`)) };
+    });
+    return {
+      ch, inputs,
+      el: h('div', { class: 'rest-row' },
+        h('b', {}, ch.name), h('small', { class: 'muted' }, ` ${ch.hp}/${ch.maxHp} HP · CON ${fmtMod(con)}`),
+        h('div', { class: 'row' }, inputs.map(i => i.el))),
+    };
+  });
+  openModal({
+    title: id === 'all' ? 'Short rest — the party' : `${living[0]?.name || ''} — short rest`,
+    body: h('div', {},
+      h('p', { class: 'hint' }, 'Spend hit dice to heal: each die rolls + CON modifier. Warlocks regain their pact slots.'),
+      rows.map(r => r.el)),
+    actions: [{ label: 'Cancel' }, {
+      label: '☕ Rest', class: 'primary', onClick: () => {
+        const hitDice = {};
+        for (const { ch, inputs } of rows) {
+          const spent = inputs.flatMap(({ d, left, input }) => Array.from({ length: Math.max(0, Math.min(left, +input.value | 0)) }, () => ({ die: d.die, value: rollDie(d.die) })));
+          if (spent.length) hitDice[ch.id] = spent;
+        }
+        dispatch({ type: 'party.rest', id, kind: 'short', hitDice });
+      },
+    }],
+  });
 }
 
 // ------------------------------------------------------------
@@ -112,6 +152,8 @@ function card(ch) {
 
     slotsBlock(ch, mine),
 
+    resourcesBlock(ch),
+
     ch.hp <= 0 && !dead ? deathSaves(ch, mine) : null,
 
     (ch.conditions || []).includes('concentrating') ? h('div', { class: 'hb-conc' + (ch.concChecks?.length ? ' check' : '') },
@@ -131,11 +173,21 @@ function card(ch) {
       mine ? h('button', { class: 'btn tiny', onclick: () => dispatch({ type: 'party.updateChar', id: ch.id, patch: { inspiration: !ch.inspiration } }) }, ch.inspiration ? '★ Inspired' : '☆ Inspiration') : null,
       mine && ch.ddbId ? h('button', { class: 'btn tiny', onclick: () => resync(ch) }, '⟳ Sync DDB') : null,
       mine ? h('button', { class: 'btn tiny', onclick: () => shortRest(ch) }, '☕ Short rest') : null,
+      mine ? h('button', { class: 'btn tiny', onclick: () => longRest(ch) }, '🌙 Long rest') : null,
       mine ? h('button', { class: 'btn tiny', onclick: () => openEditor(ch, false) }, '✎ Edit') : null,
       h('button', { class: 'btn tiny', onclick: () => openInventory(ch.id), title: `${ch.name}'s inventory` }, `🎒 ${(ch.inventory || []).length}`),
       onMap ? h('span', { class: 'tag' }, 'on map') : null,
       isDM() ? h('button', { class: 'btn tiny danger', onclick: async () => { if (await confirmDialog(`Remove ${ch.name} from the party?`, 'Remove', true)) dispatch({ type: 'party.removeChar', id: ch.id }); } }, '🗑') : null),
   );
+}
+
+// Hit dice and Lay on Hands pool
+function resourcesBlock(ch) {
+  const loh = layOnHandsOf(ch);
+  const hd = hitDiceOf(ch);
+  return h('div', { class: 'cc-res' },
+    h('span', { title: 'Hit dice left — spend them on a short rest' }, '🎲 Hit dice ', hd.map(d => `${d.max - d.used}/${d.max} d${d.die}`).join(' · ')),
+    loh ? h('span', { title: 'Lay on Hands pool — use it from the battle hotbar' }, '✋ Lay on Hands ', h('b', {}, loh.max - loh.used), `/${loh.max}`) : null);
 }
 
 const stat = (label, val) => h('div', { class: 'st' }, h('small', {}, label), h('b', {}, val ?? '—'));
@@ -168,10 +220,13 @@ function deathSaves(ch, mine) {
     h('span', {}, 'Success ', pips('success', 'good')), h('span', {}, 'Fail ', pips('fail', 'bad')));
 }
 
-async function shortRest(ch) {
-  const val = await promptDialog(`${ch.name} — short rest`, 'HP regained from hit dice (0 for none)', '0');
-  if (val === null) return;
-  dispatch({ type: 'party.rest', id: ch.id, kind: 'short', heal: { [ch.id]: Math.max(0, parseInt(val, 10) || 0) } });
+function shortRest(ch) {
+  shortRestDialog([ch], ch.id);
+}
+
+async function longRest(ch) {
+  if (!await confirmDialog(`${ch.name} takes a long rest: full HP, half their hit dice back, spell slots refreshed, concentration ends?`, 'Rest')) return;
+  dispatch({ type: 'party.rest', id: ch.id, kind: 'long' });
 }
 
 // ------------------------------------------------------------
@@ -255,6 +310,7 @@ function openEditor(ch, isNew) {
     pact: inp(ch.pact ? `${ch.pact.max}x${ch.pact.level}` : '', 'text', { placeholder: '2x3 = two 3rd-level slots' }),
     avatar: inp(ch.avatar || '', 'url', { placeholder: 'https://…' }), color: inp(ch.color || '#2e6b8a', 'color'),
     xp: inp(ch.xp || 0),
+    attacks: inp(ch.attacksPerAction || attacksFor(ch.classes), 'number', { min: 1, max: 4 }),
   };
   const ab = ABILITIES.map(k => inp(ch.abilities?.[k] ?? 10));
   const sv = ABILITIES.map(k => inp(ch.saves?.[k] ?? 0));
@@ -268,6 +324,7 @@ function openEditor(ch, isNew) {
       field('Max HP', f.maxHp), field('Current HP', f.hp), field('AC', f.ac), field('Speed', f.speed),
       field('Initiative bonus', f.initBonus), field('Proficiency', f.profBonus), field('Passive Perception', f.passivePerception), field('XP', f.xp),
       field('Spell save DC', f.spellDc), field('Spell attack', f.spellAttack), field('Spell slots', f.slots), field('Pact slots', f.pact),
+      field('Attacks per Attack action', f.attacks, 'Extra Attack — filled in from class levels'),
       h('div', { class: 'span2' }, h('div', { class: 'section-title' }, 'Ability scores'), h('div', { class: 'saves-row' }, ABILITIES.map((k, i) => h('label', {}, h('small', {}, k.toUpperCase()), ab[i])))),
       h('div', { class: 'span2' }, h('div', { class: 'section-title' }, 'Saving throw bonuses'), h('div', { class: 'saves-row' }, ABILITIES.map((k, i) => h('label', {}, h('small', {}, k.toUpperCase()), sv[i])))),
       field('Portrait URL', f.avatar), field('Token color', f.color),
@@ -295,6 +352,11 @@ function openEditor(ch, isNew) {
           actions: parseActionText(actions.value),
         };
         next.hp = Math.min(next.hp, next.maxHp);
+        next.hitDice = hitDiceFor(next.classes, hitDiceOf(ch));
+        // Untouched → keep following the class levels; changed → an override
+        const atk = Math.max(1, +f.attacks.value | 0);
+        const shown = ch.attacksPerAction || attacksFor(ch.classes);
+        next.attacksPerAction = atk === shown ? (ch.attacksPerAction || null) : atk === attacksFor(next.classes) ? null : atk;
         if (isNew && !isDM()) next.player = store.me.name;
         // Inventory is edited live from the bag; don't overwrite it with this snapshot
         if (!isNew) delete next.inventory;

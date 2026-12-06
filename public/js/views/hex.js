@@ -5,6 +5,7 @@
 // ============================================================
 
 import { store, subscribe, dispatch, isDM, canEdit, fileUrl } from '../store.js';
+import { travelVoters } from '../core/ops.js';
 import { hexKey, parseHexKey, hexCenter, hexCorners, pixelToHex, hexLine } from '../core/hexmath.js';
 import { pathLinks, linkPatches, unlinkPatches, travelRoute, travelDays, PATH_SPEED } from '../core/hexPaths.js';
 import { HEX_TERRAINS, HEX_ICONS } from '../constants.js';
@@ -43,8 +44,9 @@ export function mountHex(root) {
 
   subscribe(changed => {
     if (!store.state) return;
-    if (changed.has('*') || changed.has('hex') || changed.has('adventure') || changed.has('meta')) {
+    if (changed.has('*') || changed.has('hex') || changed.has('adventure') || changed.has('meta') || changed.has('party') || changed.has('presence')) {
       if (changed.has('*') && !centered) { fitView(); centered = true; }
+      noticeVote();
       buildSide();
       dirty = true;
     }
@@ -234,9 +236,9 @@ function draw() {
   if (party) {
     const cen = hexCenter(party[0], party[1], hx.size, hx.orientation);
     const [sx, sy] = toScreen(cen.x + hx.offsetX, cen.y + hx.offsetY);
-    const route = ui.tool.mode === 'party' && ui.hover ? routeTo(ui.hover) : null;
-    if (route?.steps) {
-      ctx.strokeStyle = 'rgba(245,166,35,0.9)';
+    const drawRoute = (route, color) => {
+      if (!route?.steps) return;
+      ctx.strokeStyle = color;
       ctx.lineWidth = 3;
       ctx.setLineDash([8, 6]);
       ctx.beginPath();
@@ -247,7 +249,17 @@ function draw() {
       });
       ctx.stroke();
       ctx.setLineDash([]);
+    };
+    // A destination up for a vote: its route and a flag on the hex
+    if (hx.vote) {
+      drawRoute(routeTo(hx.vote.to), 'rgba(142,125,255,0.9)');
+      const [fx, fy] = outline(hx.vote.to, '#8e7dff', 3);
+      ctx.font = `${Math.max(12, size * 0.6)}px "Apple Color Emoji","Segoe UI Emoji","Noto Color Emoji",sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('🚩', fx, fy - size * 0.2);
     }
+    drawRoute(ui.tool.mode === 'party' && ui.hover ? routeTo(ui.hover) : null, 'rgba(245,166,35,0.9)');
     const rad = Math.max(8, size * 0.42);
     ctx.shadowColor = '#f5a623';
     ctx.shadowBlur = 16;
@@ -476,6 +488,31 @@ function moveParty(to) {
   dispatch({ type: 'hex.moveParty', to, dist: r?.steps || 0, road: r?.roadSteps || 0, terrainLabel: HEX_TERRAINS[t]?.label?.toLowerCase() });
 }
 
+// Players put a destination to the party; it moves once everyone agrees
+function proposeTravel(to) {
+  const hx = store.state.hex;
+  if (!hx.party) { toast('The DM has not placed the party yet', true); return; }
+  if (to[0] === hx.party[0] && to[1] === hx.party[1]) return;
+  if (!isDM() && !travelVoters(store.state).includes(store.me.name)) { toast('Claim a character in the party to vote on travel', true); return; }
+  voteOp({ to });
+  ui.tool = { mode: 'inspect' };
+  buildSide();
+  dirty = true;
+}
+
+// Votes round-trip through the room, which works out the route on the full map
+const voteOp = o => dispatch({ type: 'hex.vote', ...o }, { optimistic: isDM() });
+
+let lastVoteId;   // undefined until the first sync, so loading the page stays quiet
+function noticeVote() {
+  const v = store.state.hex.vote;
+  if (v && v.id !== lastVoteId && lastVoteId !== undefined && v.by !== store.me?.name) {
+    const d = store.state.hex.hexes[hexKey(...v.to)];
+    toast(`🗳 ${v.by} wants to travel to ${d?.label || `hex ${hexLabel(...v.to)}`} — vote on the Hexcrawl's Travel tab`);
+  }
+  lastVoteId = v?.id ?? null;
+}
+
 function flush() {
   if (buffer.length) dispatch({ type: 'hex.paint', hexes: buffer });
   buffer = [];
@@ -535,8 +572,8 @@ function bindInput() {
       if (val !== null) dispatch({ type: 'hex.paint', hexes: [{ k, patch: { label: val.trim().slice(0, 40) || null } }] });
       return;
     }
-    if (ui.tool.mode === 'party' && isDM() && e.button === 0) {
-      moveParty(hx);
+    if (ui.tool.mode === 'party' && e.button === 0) {
+      if (isDM()) moveParty(hx); else proposeTravel(hx);
       return;
     }
     ui.selected = hexKey(...hx);
@@ -736,9 +773,10 @@ function inspectPanel() {
         h('button', { class: 'icon-btn', onclick: () => { ui.selected = null; buildSide(); dirty = true; } }, '✕')),
       !fogged && d.note ? h('p', { class: 'note' }, d.note) : null,
       isDM() && d.dmNote ? h('p', { class: 'note dm' }, '🔒 ', d.dmNote) : null,
-      canEdit() ? h('div', { class: 'row' },
-        h('button', { class: 'btn small', onclick: () => editHex(k) }, 'Edit hex'),
-        isDM() ? h('button', { class: 'btn small', onclick: () => moveParty([c, r]) }, 'Move party here') : null) : null),
+      h('div', { class: 'row' },
+        canEdit() ? h('button', { class: 'btn small', onclick: () => editHex(k) }, 'Edit hex') : null,
+        isDM() ? h('button', { class: 'btn small', onclick: () => moveParty([c, r]) }, 'Move party here') : null,
+        hx.party ? h('button', { class: 'btn small', onclick: () => proposeTravel([c, r]), title: 'Every player has to agree before the party sets off' }, isDM() ? '🗳 Put to a vote' : '🗳 Propose travel here') : null)),
   ];
   return out;
 }
@@ -775,13 +813,16 @@ function travelPanel() {
       h('div', { class: 'tile' }, h('small', {}, 'Day'), h('b', {}, hx.day)),
       h('div', { class: 'tile' }, h('small', {}, 'Hexes traveled'), h('b', {}, store.state.stats.party.hexes || 0))),
     h('p', {}, '📍 ', h('b', {}, where)),
+    votePanel(),
+    !isDM() && hx.party ? h('button', { class: 'btn primary wide', onclick: () => setTool(ui.tool.mode === 'party' ? { mode: 'inspect' } : { mode: 'party' }) }, hx.vote ? '🗳 Propose somewhere else' : '🗳 Propose travel') : null,
+    !isDM() && ui.tool.mode === 'party' ? h('p', { class: 'hint' }, 'Click a hex to propose traveling there. The party sets off once every player agrees. Esc to stop.') : null,
     isDM() ? h('div', { class: 'row' },
       h('button', { class: 'btn primary', onclick: () => setTool({ mode: 'party' }) }, '🛡️ Move party'),
       h('button', { class: 'btn', onclick: async () => {
         const note = await promptDialog('Advance day', 'What happened? (optional)', '');
         if (note !== null) dispatch({ type: 'hex.advanceDay', n: 1, note: note.trim() });
       } }, '☀ Next day')) : null,
-    ui.tool.mode === 'party' ? h('p', { class: 'hint' }, 'Click a hex to move the party there. They take the quickest route — paths are 25% faster. Esc to stop.') : null,
+    isDM() && ui.tool.mode === 'party' ? h('p', { class: 'hint' }, 'Click a hex to move the party there. They take the quickest route — paths are 25% faster. Esc to stop.') : null,
     h('div', { class: 'section-title' }, 'Recent travel'),
     recent.length ? h('div', { class: 'list' }, recent.map(e => h('div', { class: 'log-line' }, h('span', { class: 'ic' }, e.icon === 'sun' ? '☀' : '🥾'),
       h('div', { class: 'grow' }, h('div', {}, e.title), e.text ? h('small', {}, e.text) : null, h('small', {}, ' · ' + timeAgo(e.ts))))))
@@ -789,3 +830,33 @@ function travelPanel() {
   ];
 }
 
+
+// The travel vote in progress: where to, how far, and who has agreed
+function votePanel() {
+  const hx = store.state.hex;
+  const v = hx.vote;
+  if (!v) return null;
+  const me = store.me?.name;
+  const voters = travelVoters(store.state);
+  const d = hx.hexes[hexKey(...v.to)] || {};
+  const fogged = hx.fog && !d.revealed && !isDM();
+  const where = (!fogged && d.label) || `Hex ${hexLabel(...v.to)}` + (fogged ? ' (unexplored)' : '');
+  const route = routeTo(v.to);
+  const days = route?.steps ? travelDays(hx, route) : 0;
+  const online = new Set(store.users.map(u => u.name));
+  const mine = v.votes[me];
+  const status = n => v.votes[n] === true ? '✅' : v.votes[n] === false ? '❌' : '⏳';
+  const yes = voters.filter(n => v.votes[n] === true).length;
+  return h('div', { class: 'vote-card' },
+    h('div', { class: 'vote-head' }, h('b', {}, '🗳 Travel to ', where, '?'), h('small', { class: 'muted' }, ` proposed by ${v.by}`)),
+    route?.steps ? h('small', { class: 'muted' }, `${route.steps} hex · ${route.steps * (hx.milesPerHex || 6)} mi · ~${days} day${days === 1 ? '' : 's'}`) : null,
+    h('div', { class: 'vote-list' }, voters.length
+      ? voters.map(n => h('span', { class: 'vote-who' + (online.has(n) ? ' online' : '') }, status(n), ' ', n))
+      : h('small', { class: 'muted' }, 'No player has claimed a character yet')),
+    h('small', { class: 'muted' }, `${yes}/${voters.length} agree — the party sets off when everyone does.`),
+    h('div', { class: 'row' },
+      voters.includes(me) ? h('button', { class: 'btn small good' + (mine === true ? ' active' : ''), disabled: mine === true, onclick: () => voteOp({ voteId: v.id, agree: true }) }, '👍 Agree') : null,
+      voters.includes(me) ? h('button', { class: 'btn small danger' + (mine === false ? ' active' : ''), disabled: mine === false, onclick: () => voteOp({ voteId: v.id, agree: false }) }, '👎 Not yet') : null,
+      isDM() ? h('button', { class: 'btn small primary', onclick: () => moveParty(v.to), title: 'Skip the vote and move the party' }, 'Travel now') : null,
+      isDM() || v.by === me ? h('button', { class: 'btn small', onclick: () => voteOp({ voteId: v.id, cancel: true }) }, isDM() ? 'Cancel vote' : 'Withdraw') : null));
+}

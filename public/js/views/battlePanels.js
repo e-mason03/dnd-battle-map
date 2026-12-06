@@ -443,6 +443,8 @@ export function placeTokenFromTemplate(tpl, c, r) {
       id, type: m.type, name: same ? `${m.label} ${same + 1}` : m.label, col: c, row: r, size: templateSize(m),
       color: m.color, hp: m.hp, maxHp: m.hp, ac: m.ac, speed: m.speed || 30, initBonus: m.initBonus ?? 1, side: 'enemy', darkvision: m.darkvision || 0,
       actions: parseActionText(m.actions), saves: { ...(m.saves || {}) }, conditions: [], hidden: placeHidden && isDM(),
+      ...(m.attacksPerAction > 1 && { attacksPerAction: m.attacksPerAction }),
+      ...(m.art && { art: m.art }),
     };
     if (!isDM()) token.owner = store.me.name;
   }
@@ -503,6 +505,7 @@ export function openTokenEditor(id) {
   const speed = inp('number', v.speed ?? 30, { min: 0, step: 5, disabled: pc });
   const initB = inp('number', v.initBonus ?? 0, { disabled: pc });
   const init = inp('number', t.initiative ?? 0);
+  const attacks = inp('number', v.attacksPerAction || 1, { min: 1, max: 8, disabled: pc, title: pc ? 'From class levels (Extra Attack)' : 'Weapon attacks per Attack action (Extra Attack / Multiattack)' });
   const size = h('select', { disabled: pc }, [1, 2, 3, 4].map(n => h('option', { value: n, selected: (t.size || 1) === n }, ['Medium/Small', 'Large', 'Huge', 'Gargantuan'][n - 1])));
   const side = h('select', {}, ['party', 'neutral', 'enemy'].map(x => h('option', { value: x, selected: (t.side || (pc ? 'party' : 'enemy')) === x }, x[0].toUpperCase() + x.slice(1))));
   const type = h('select', { disabled: pc }, ALL_TOKENS.map(d => h('option', { value: d.type, selected: t.type === d.type }, d.label)));
@@ -527,14 +530,14 @@ export function openTokenEditor(id) {
     field('Name', name), field('Side', side),
     field('HP', hp), field('Max HP', maxHp), field('Temp HP', temp), field('AC', ac),
     field('Speed', speed), field('Initiative bonus', initB), field('Initiative', init), field('Size', size),
-    field('Icon', type), field('Color', color),
+    field('Attacks per Attack action', attacks, pc ? 'From class levels (Extra Attack)' : 'Melee/ranged attacks before the action is used up'), field('Icon', type), field('Color', color),
     field('Carries light (bright ft)', light, 'A torch is 20: bright 20 ft, dim 20 ft more'), field('Darkvision (ft)', darkvision),
     pc ? null : field('Hover portrait', art),
     h('div', { class: 'span2' }, field('Conditions', condBox)),
     pc ? h('p', { class: 'span2 hint' }, 'Stats, saves and actions come from the character sheet (Party tab).') : h('div', { class: 'span2' },
       h('div', { class: 'section-title' }, 'Saving throw bonuses'),
       h('div', { class: 'saves-row' }, ABILITIES.map((k, i) => h('label', {}, h('small', {}, k.toUpperCase()), saves[i]))),
-      field('Actions', actions, 'One per line:  Name | melee/ranged/spell/save:dex/heal/auto | to-hit or DC | damage type | range ft | area (20, 15 cone, 60 line, 10 cube) | flags (bonus, slot:N, targets:N, conc, up:1d6, cond:prone)')),
+      field('Actions', actions, 'One per line:  Name | melee/ranged/spell/save:dex/heal/auto | to-hit or DC | damage type | range ft | area (20, 15 cone, 60 line, 10 cube) | flags (bonus, slot:N, targets:N, conc, up:1d6, cond:prone, loh)')),
     isDM() && !pc ? field('Controlled by', owner) : null,
     isDM() ? h('label', { class: 'check span2' }, hidden, 'Hidden from players') : null,
   );
@@ -556,7 +559,7 @@ export function openTokenEditor(id) {
             darkvision: darkvision.value === '' ? (pc ? null : 0) : Math.max(0, +darkvision.value | 0),
           };
           if (!pc) Object.assign(patch, {
-            name: name.value.trim() || 'Token', speed: +speed.value | 0, initBonus: +initB.value | 0, size: +size.value, type: type.value, art: art.value || null,
+            name: name.value.trim() || 'Token', speed: +speed.value | 0, attacksPerAction: Math.max(1, Math.min(8, +attacks.value | 0)), initBonus: +initB.value | 0, size: +size.value, type: type.value, art: art.value || null,
             actions: parseActionText(actions.value), saves: Object.fromEntries(ABILITIES.map((k, i) => [k, +saves[i].value | 0])),
           });
           if (isDM() && !pc) patch.owner = owner.value.trim() || null;

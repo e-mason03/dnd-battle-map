@@ -10,6 +10,7 @@
 
 import { abilityMod, uid, ABILITIES } from './util.js';
 import { unarmedStrike } from './actions.js';
+import { hitDiceFor, hitDieOf } from './classes.js';
 
 const STAT_NAMES = ['strength', 'dexterity', 'constitution', 'intelligence', 'wisdom', 'charisma'];
 const STAT_BY_ID = { 1: 'str', 2: 'dex', 3: 'con', 4: 'int', 5: 'wis', 6: 'cha' };
@@ -130,6 +131,8 @@ export function parseDdbCharacter(raw) {
     hp, maxHp, tempHp: d.temporaryHitPoints || 0,
     ac, speed, initBonus, profBonus: prof, passivePerception, darkvision,
     abilities, saves,
+    hitDice: hitDiceFor(classes, safe(() => classes.map(c => ({ die: hitDieOf(c.name), used: c.raw.hitDiceUsed || 0 }))
+      .reduce((acc, x) => { const e = acc.find(a => a.die === x.die); if (e) e.used += x.used; else acc.push({ ...x }); return acc; }, []), [])),
     slots: casterInfo.slots,
     pact: casterInfo.pact,
     spellDc: casterInfo.dc,

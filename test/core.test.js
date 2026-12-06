@@ -766,3 +766,202 @@ test("built-in map: Owlbears' Lair is a playable cave", () => {
   assert.ok(!s.battle.tokens.gob, 'old monsters are gone');
   assert.equal(Object.values(s.battle.tokens).filter(t => t.name?.startsWith('Owlbear')).length, 2);
 });
+
+test('Extra Attack: a level 5 paladin attacks twice before the action is spent', () => {
+  const s = initialState();
+  applyOp(s, op({ type: 'party.upsertChar', char: { id: 'p', name: 'Galen', player: 'Pat', hp: 44, maxHp: 44, ac: 18, level: 5, classes: [{ name: 'Paladin', level: 5 }], conditions: [] } }));
+  applyOp(s, op({ type: 'battle.addToken', token: { id: 'pal', charId: 'p', col: 1, row: 1 } }));
+  applyOp(s, op({ type: 'battle.addToken', token: { id: 'gob', name: 'Goblin', col: 2, row: 1, hp: 30, maxHp: 30, ac: 5, conditions: [] } }));
+  applyOp(s, op({ type: 'battle.combatStart', encId: 'e1', order: [{ id: 'pal', init: 15 }, { id: 'gob', init: 3 }] }));
+  assert.equal(tokenView(s, s.battle.tokens.pal).attacksPerAction, 2);
+  const swing = () => applyOp(s, op({ type: 'battle.action', actorId: 'pal', action: { name: 'Longsword', kind: 'melee', cost: 'action' },
+    results: [{ targetId: 'gob', attack: { rolls: [10], value: 10, total: 15 }, dmgRoll: 1 }] }, 'Pat'));
+  swing();
+  assert.equal(s.battle.combat.turnState.pal.attacks, 1);
+  assert.ok(!s.battle.combat.turnState.pal.action, 'one attack left');
+  swing();
+  assert.ok(s.battle.combat.turnState.pal.action, 'second attack spends the action');
+
+  // A spell is a whole action; level 4 paladins and monsters default to one attack
+  applyOp(s, op({ type: 'battle.updateToken', id: 'gob', patch: { attacksPerAction: 3 } }));
+  assert.equal(tokenView(s, s.battle.tokens.gob).attacksPerAction, 3);
+  assert.equal(redactSection('battle', s.battle, s).tokens.gob.attacksPerAction, undefined, 'multiattack stays secret');
+  s.party.chars.p.classes = [{ name: 'Paladin', level: 4 }];
+  assert.equal(tokenView(s, s.battle.tokens.pal).attacksPerAction, 1);
+  s.party.chars.p.classes = [{ name: 'Fighter', level: 11 }];
+  assert.equal(tokenView(s, s.battle.tokens.pal).attacksPerAction, 3);
+});
+
+test('Lay on Hands heals from a 5 × level pool that a long rest refills', () => {
+  const s = initialState();
+  applyOp(s, op({ type: 'party.upsertChar', char: { id: 'p', name: 'Galen', player: 'Pat', hp: 30, maxHp: 30, level: 3, classes: [{ name: 'Paladin', level: 3 }], conditions: [] } }));
+  applyOp(s, op({ type: 'party.upsertChar', char: { id: 'r', name: 'Aria', player: 'Pat', hp: 2, maxHp: 40, level: 3, classes: [{ name: 'Rogue', level: 3 }], conditions: [] } }));
+  applyOp(s, op({ type: 'battle.addToken', token: { id: 'pal', charId: 'p', col: 1, row: 1 } }));
+  applyOp(s, op({ type: 'battle.addToken', token: { id: 'rog', charId: 'r', col: 2, row: 1 } }));
+  const loh = n => applyOp(s, op({ type: 'battle.action', actorId: 'pal', action: { name: 'Lay on Hands', kind: 'heal', loh: true }, results: [{ targetId: 'rog', heal: n }] }, 'Pat'));
+  loh(10);
+  assert.equal(s.party.chars.r.hp, 12);
+  assert.deepEqual(s.party.chars.p.layOnHands, { max: 15, used: 10 });
+  loh(9);
+  assert.equal(s.party.chars.r.hp, 17, 'only the 5 left in the pool heal');
+  assert.equal(s.party.chars.p.layOnHands.used, 15);
+  applyOp(s, op({ type: 'party.rest', id: 'all', kind: 'long' }));
+  assert.equal(s.party.chars.p.layOnHands.used, 0);
+  const line = parseActionLine('Lay on Hands | heal | 0 | | 5 | | loh, bonus');
+  assert.equal(line.loh, true); assert.equal(line.cost, 'bonus');
+  assert.equal(actionToLine(line), 'Lay on Hands | heal | 0 | healing | 5 | | bonus, loh');
+});
+
+test('rests: hit dice heal on a short rest, a long rest restores HP and half the dice and ends concentration', () => {
+  const s = withParty();
+  const aria = s.party.chars.c1;
+  aria.abilities = { con: 14 };
+  aria.hp = 5;
+  applyOp(s, op({ type: 'party.rest', id: 'c1', kind: 'short', hitDice: { c1: [{ die: 8, value: 6 }, { die: 8, value: 1 }] } }, 'Pat'));
+  assert.equal(aria.hp, 5 + (6 + 2) + (1 + 2), 'each die + CON mod');
+  assert.deepEqual(aria.hitDice, [{ die: 8, max: 3, used: 2 }]);
+  assert.ok(s.log.at(-1).text.includes('+11 HP'), s.log.at(-1).text);
+  applyOp(s, op({ type: 'party.rest', id: 'c1', kind: 'short', hitDice: { c1: [{ die: 8, value: 8 }, { die: 8, value: 8 }] } }, 'Pat'));
+  assert.equal(aria.hitDice[0].used, 3, 'cannot spend dice that are gone');
+  assert.equal(aria.hp, 20);
+
+  // Concentration on both a PC and a monster ends with a party long rest
+  applyOp(s, op({ type: 'battle.action', actorId: 'pc', action: { name: 'Bless', kind: 'auto', conc: 'Bless' }, results: [] }, 'Pat'));
+  applyOp(s, op({ type: 'battle.action', actorId: 'gob', action: { name: 'Hex', kind: 'auto', conc: 'Hex' }, results: [] }));
+  aria.hp = 3;
+  applyOp(s, op({ type: 'party.rest', id: 'all', kind: 'long' }));
+  assert.equal(aria.hp, 20);
+  assert.equal(aria.hitDice[0].used, 2, 'half of 3 dice (1) comes back');
+  assert.ok(!aria.conditions.includes('concentrating'));
+  assert.equal(aria.concentration, null);
+  assert.ok(!s.battle.tokens.gob.conditions.includes('concentrating'));
+  assert.equal(s.battle.tokens.gob.concentration, null);
+});
+
+test('hexcrawl travel vote: the party moves only when every player agrees', () => {
+  const s = initialState();
+  const char = (id, player) => applyOp(s, op({ type: 'party.upsertChar', char: { id, name: id, player, hp: 10, maxHp: 10, conditions: [] } }));
+  char('a', 'Pat'); char('b', 'Sam'); char('c', 'Sam');
+  applyOp(s, op({ type: 'hex.moveParty', to: [1, 1] }));
+  s.hex.hexes['4,1'] = { terrain: 'forest', label: 'Old Wood', dmNote: 'wolves' };
+  const SAM = { name: 'Sam', role: 'player' };
+
+  assert.equal(canApply(op({ type: 'hex.vote', to: [4, 1] }, 'Kim'), { name: 'Kim', role: 'player' }, s), 'Only players with a character in the party can vote');
+  const propose = op({ type: 'hex.vote', to: [4, 1] }, 'Pat');
+  assert.equal(canApply(propose, PLAYER, s), true);
+  const before = inspectBefore(propose, s);
+  applyOp(s, propose);
+  assert.deepEqual(s.hex.party, [1, 1], 'Sam has not agreed yet');
+  assert.deepEqual(s.hex.vote.votes, { Pat: true });
+  const msgs = playerMessages(propose, before, s);
+  assert.deepEqual(msgs.map(m => m.key), ['hex']);
+  assert.equal(JSON.stringify(msgs).includes('wolves'), false);
+
+  assert.notEqual(canApply(op({ type: 'hex.vote', voteId: s.hex.vote.id, cancel: true }, 'Sam'), SAM, s), true, 'only the proposer withdraws');
+  applyOp(s, op({ type: 'hex.vote', voteId: s.hex.vote.id, agree: false }, 'Sam'));
+  assert.deepEqual(s.hex.party, [1, 1]);
+  applyOp(s, op({ type: 'hex.vote', voteId: 'stale', agree: true }, 'Sam'));
+  assert.deepEqual(s.hex.party, [1, 1], 'votes on an old proposal are ignored');
+
+  const agree = op({ type: 'hex.vote', voteId: s.hex.vote.id, agree: true }, 'Sam');
+  const b2 = inspectBefore(agree, s);
+  applyOp(s, agree);
+  assert.deepEqual(s.hex.party, [4, 1]);
+  assert.equal(s.hex.vote, null);
+  assert.equal(s.stats.party.hexes, 3, 'the room works out the route');
+  assert.ok(s.adventure.at(-1).text.includes('3 hexes') && s.adventure.at(-1).text.includes('Old Wood'), s.adventure.at(-1).text);
+  assert.deepEqual(playerMessages(agree, b2, s).map(m => m.key), ['hex', 'adventure', 'stats']);
+
+  // A DM move clears any open vote; the DM can call one off too
+  applyOp(s, op({ type: 'hex.vote', to: [2, 2] }, 'Pat'));
+  applyOp(s, op({ type: 'hex.moveParty', to: [0, 0] }));
+  assert.equal(s.hex.vote, null);
+  applyOp(s, op({ type: 'hex.vote', to: [2, 2] }, 'Pat'));
+  applyOp(s, op({ type: 'hex.vote', voteId: s.hex.vote.id, cancel: true }));
+  assert.equal(s.hex.vote, null);
+});
+
+test('Wyvern template (SRD stat block) and portraits', async () => {
+  const { monsterArt } = await import('../public/js/constants.js');
+  const w = MONSTER_TOKENS.find(m => m.type === 'wyvern');
+  assert.deepEqual([w.label, w.hp, w.ac, w.size, w.darkvision, w.attacksPerAction, w.saves.con], ['Wyvern', 110, 13, 2, 60, 2, 3]);
+  const [bite, stinger, claws, venom] = parseActionText(w.actions);
+  assert.deepEqual([bite.bonus, bite.damage, bite.range], [7, '2d6+4', 10]);
+  assert.deepEqual([stinger.range, claws.damage, claws.dmgType], [10, '2d8+4', 'slashing']);
+  assert.deepEqual([venom.kind, venom.save, venom.dc, venom.damage, venom.dmgType, venom.half, venom.cost], ['save', 'con', 15, '7d6', 'poison', true, 'bonus']);
+  assert.equal(monsterArt({ name: 'Wyvern 2' }).url, 'img/monsters/wyvern.jpg');
+});
+
+test('Basilisk template (SRD stat block)', async () => {
+  const { monsterArt } = await import('../public/js/constants.js');
+  const b = MONSTER_TOKENS.find(m => m.type === 'basilisk');
+  assert.deepEqual([b.label, b.hp, b.ac, b.speed, b.size, b.darkvision, b.initBonus], ['Basilisk', 52, 15, 20, 1, 60, -1]);
+  const [bite, gaze] = parseActionText(b.actions);
+  assert.deepEqual([bite.kind, bite.bonus, bite.damage, bite.range], ['melee', 5, '4d6+3', 5]);
+  assert.deepEqual([gaze.kind, gaze.save, gaze.dc, gaze.damage, gaze.range, gaze.cost, gaze.conds], ['save', 'con', 12, '', 30, 'bonus', ['restrained']]);
+  assert.equal(monsterArt({ name: 'Basilisk 2' }).url, 'img/monsters/basilisk.jpg');
+});
+
+test('Sandworm template (homebrew stat block)', async () => {
+  const { monsterArt } = await import('../public/js/constants.js');
+  const w = MONSTER_TOKENS.find(m => m.type === 'sandworm');
+  assert.deepEqual([w.label, w.hp, w.ac, w.speed, w.size, w.initBonus, w.attacksPerAction, w.saves.str, w.saves.con], ['Sandworm', 149, 18, 40, 3, 2, 2, 9, 9]);
+  const [bite, slam, knock] = parseActionText(w.actions);
+  assert.deepEqual([bite.bonus, bite.damage, bite.dmgType, bite.range], [9, '2d10+5', 'piercing', 15]);
+  assert.deepEqual([slam.bonus, slam.damage, slam.dmgType, slam.range], [9, '3d8+5', 'bludgeoning', 30]);
+  assert.deepEqual([knock.save, knock.dc, knock.cost, knock.half, knock.conds], ['str', 15, 'bonus', false, ['prone']]);
+  assert.equal(monsterArt({ name: 'Sandworm 2' }).url, 'img/monsters/sandworm.jpg');
+});
+
+test('Young Basilisk template (OotA stat block) shares the Basilisk portrait', async () => {
+  const { monsterArt } = await import('../public/js/constants.js');
+  const y = MONSTER_TOKENS.find(m => m.type === 'young-basilisk');
+  assert.deepEqual([y.label, y.hp, y.ac, y.speed, y.size, y.darkvision, y.initBonus, y.saves.con], ['Young Basilisk', 22, 13, 15, 1, 60, -1, 2]);
+  const [bite, gaze] = parseActionText(y.actions);
+  assert.deepEqual([bite.bonus, bite.damage, bite.range], [3, '2d4+1', 5]);
+  assert.deepEqual([gaze.save, gaze.dc, gaze.range, gaze.cost, gaze.conds], ['con', 12, 15, 'bonus', ['restrained']]);
+  assert.equal(monsterArt({ name: 'Young Basilisk 2', art: y.art }).url, 'img/monsters/basilisk.jpg');
+});
+
+test('built-in maps: Basilisk Oasis (desert) and Wyvern\'s Perch (badlands) are playable', () => {
+  const BLOCKING = ['boulder', 'pillar', 'tree', 'statue'];
+  const check = (name, expect) => {
+    const preset = PRESET_MAPS.find(p => p.name === name);
+    const { map, tokens } = preset.build();
+    assert.ok(map.cells.every(row => row.length === map.width) && map.cells.length === map.height);
+    assert.equal(map.vision.ambient, 'bright', 'open sky');
+    assert.deepEqual(tokens.map(t => t.name).sort(), expect);
+    const taken = new Set();
+    const { dist } = reachable(map, preset.start[0], 9999, new Map(), 1);
+    for (const t of tokens) {
+      const n = t.size || 1;
+      for (let dr = 0; dr < n; dr++) for (let dc = 0; dc < n; dc++) {
+        const cell = map.cells[t.row + dr][t.col + dc];
+        assert.ok(cell.elevation < 4 && !BLOCKING.includes(cell.feature) && cell.terrain !== 'water', `${t.name} stands on open ground`);
+        const k = `${t.col + dc},${t.row + dr}`;
+        assert.ok(!taken.has(k), 'monsters do not overlap');
+        taken.add(k);
+      }
+      const ring = [];
+      for (let c = t.col - 1; c <= t.col + n; c++) for (let r = t.row - 1; r <= t.row + n; r++) ring.push([c, r]);
+      assert.ok(ring.some(([c, r]) => dist.has(cellKey(c, r))), `${t.name} is reachable`);
+    }
+    for (const [c, r] of preset.start) {
+      const cell = map.cells[r][c];
+      assert.ok(cell.elevation === 0 && !cell.feature, 'start cells are clear');
+    }
+    return { map, tokens };
+  };
+
+  const oasis = check('Basilisk Oasis', ['Basilisk', 'Basilisk 2', 'Young Basilisk']);
+  const cells = oasis.map.cells.flat();
+  assert.ok(cells.filter(c => c.terrain === 'sand').length > cells.length / 2, 'mostly sand');
+  assert.ok(cells.some(c => c.terrain === 'water') && cells.some(c => c.feature === 'statue'), 'an oasis and petrified victims');
+  assert.equal(oasis.tokens.find(t => t.name === 'Young Basilisk').art, 'basilisk');
+
+  const perch = check("Wyvern's Perch", ['Wyvern']);
+  const wyvern = perch.tokens[0];
+  assert.equal(wyvern.attacksPerAction, 2);
+  assert.equal(perch.map.cells[wyvern.row][wyvern.col].elevation, 3, 'the wyvern sits atop the mesa');
+  assert.ok(perch.map.cells.flat().some(c => c.feature === 'ravine'), 'a ravine');
+});
