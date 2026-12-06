@@ -8,6 +8,9 @@
 // ============================================================
 
 import { hexKey, parseHexKey, hexNeighbors } from './hexmath.js';
+import { travelRoute } from './hexPaths.js';
+import { HEX_TERRAINS } from '../constants.js';
+import { attacksPerAction, hitDiceFor, hitDiceOf, hitDieHeal, layOnHandsOf } from './classes.js';
 
 // ------------------------------------------------------------
 // Initial state
@@ -63,16 +66,19 @@ const ADVENTURE_CAP = 1500;
 
 export function tokenView(state, tok) {
   const ch = tok.charId ? state.party.chars[tok.charId] : null;
-  if (!ch) return { ...tok, conditions: tok.conditions || [], isPC: false };
+  if (!ch) return { ...tok, conditions: tok.conditions || [], isPC: false, attacksPerAction: tok.attacksPerAction || 1 };
   return {
     ...tok,
     name: ch.name, hp: ch.hp, maxHp: ch.maxHp, tempHp: ch.tempHp || 0, ac: ch.ac,
     speed: ch.speed, initBonus: ch.initBonus, saves: ch.saves || {}, actions: ch.actions || [],
     avatar: ch.avatar, color: ch.color || tok.color, conditions: ch.conditions || [],
     owner: ch.player, isPC: true, darkvision: tok.darkvision ?? ch.darkvision ?? 0,
-    concentration: ch.concentration, concChecks: ch.concChecks,
+    concentration: ch.concentration, concChecks: ch.concChecks, attacksPerAction: attacksPerAction(ch),
   };
 }
+
+// Weapon (and unarmed) attacks are part of the Attack action, which Extra Attack repeats
+export const isWeaponAttack = a => (a.kind === 'melee' || a.kind === 'ranged') && !a.isSpell && !a.slot && a.cost !== 'bonus';
 
 // Writable record that owns a creature's hp/conditions
 function creatureRecord(state, tok) {
@@ -277,9 +283,9 @@ const TOUCHES = {
   'battle.setInit': ['battle'], 'battle.turnState': ['battle'],
   'battle.saveMap': ['maps'], 'battle.loadMap': ['map', 'battle'], 'battle.deleteMap': ['maps'],
   'hex.paint': ['hex'], 'hex.setMany': ['hex'], 'hex.setHex': ['hex'], 'hex.config': ['hex'],
-  'hex.moveParty': ['hex', 'stats', 'adventure', 'log'], 'hex.advanceDay': ['hex', 'stats', 'adventure'],
+  'hex.moveParty': ['hex', 'stats', 'adventure', 'log'], 'hex.vote': ['hex', 'stats', 'adventure'], 'hex.advanceDay': ['hex', 'stats', 'adventure'],
   'party.upsertChar': ['party', 'adventure'], 'party.updateChar': ['party'], 'party.hp': ['party', 'log'],
-  'party.slot': ['party'], 'party.rest': ['party', 'log'], 'party.removeChar': ['party', 'battle'],
+  'party.slot': ['party'], 'party.rest': ['party', 'battle', 'log'], 'party.removeChar': ['party', 'battle'],
   'battle.concentration': ['battle', 'party', 'log', 'stats'], 'battle.setVision': ['map'],
   'party.claim': ['party'], 'party.item': ['party'], 'party.itemRemove': ['party'], 'party.itemMove': ['party'],
   'npc.upsert': ['npcs', 'adventure'], 'npc.remove': ['npcs'],
@@ -331,6 +337,11 @@ export function canApply(op, user, state) {
       return ownsToken(state, user, tokens[op.actorId]) || 'Not your token';
     case 'battle.concentration':
       return (op.charId ? ownsChar(op.charId) : ownsToken(state, user, tokens[op.tokenId])) || 'Not your creature';
+    case 'hex.vote': {
+      if (op.cancel) return state.hex.vote?.by === user.name || 'Only the DM or whoever proposed it can call off the vote';
+      if (!travelVoters(state).includes(user.name)) return 'Only players with a character in the party can vote';
+      return true;
+    }
     case 'battle.combatNext': {
       const c = state.battle.combat;
       return ownsToken(state, user, tokens[c.order[c.turn]?.id]) || 'It is not your turn';
@@ -491,8 +502,17 @@ const REDUCERS = {
     }
     if (actor && b.combat.active) {
       const ts = b.combat.turnState[actor.id] ||= {};
-      ts[a.cost === 'bonus' ? 'bonus' : 'action'] = true;
+      if (a.cost === 'bonus') ts.bonus = true;
+      else if (isWeaponAttack(a)) {
+        // Extra Attack: the Attack action is spent once every attack is made
+        ts.attacks = (ts.attacks || 0) + 1;
+        if (ts.attacks >= (av.attacksPerAction || 1)) ts.action = true;
+      } else ts.action = true;
     }
+    // Lay on Hands heals from the paladin's pool, never more than is left in it
+    const lohCh = a.loh && actor?.charId ? s.party.chars[actor.charId] : null;
+    const lohPool = lohCh ? layOnHandsOf(lohCh) : null;
+    let lohLeft = lohPool ? lohPool.max - lohPool.used : Infinity;
 
     const parts = [];
     const playerParts = [];
@@ -503,6 +523,7 @@ const REDUCERS = {
       const tgtHidden = !!tgt?.hidden;
 
       if (a.kind === 'heal') {
+        if (lohPool) { r.heal = Math.max(0, Math.min(lohLeft, r.heal | 0)); lohLeft -= r.heal; }
         const healed = tgt ? healCreature(s, tgt, r.heal) : r.heal;
         aStats.healing += healed;
         parts.push(`${tName} +${healed} HP`);
@@ -576,6 +597,8 @@ const REDUCERS = {
       parts.push(desc);
       if (!tgtHidden) playerParts.push(desc);
     }
+
+    if (lohPool) lohCh.layOnHands = { max: lohPool.max, used: lohPool.max - lohLeft };
 
     const verb = a.kind === 'heal' ? 'heals with' : a.kind === 'save' ? 'casts' : 'uses';
     const entry = {
@@ -744,6 +767,7 @@ const REDUCERS = {
 
   'hex.moveParty'(s, op) {
     const from = s.hex.party;
+    s.hex.vote = null;
     const [c, r] = op.to;
     s.hex.party = [c, r];
     for (const [nc, nr] of [[c, r], ...hexNeighbors(c, r, s.hex.orientation)]) {
@@ -759,6 +783,36 @@ const REDUCERS = {
       const text = `The party travels ${op.dist} hex${op.dist === 1 ? '' : 'es'} (${op.dist * (s.hex.milesPerHex || 6)} mi) to ${where}${byRoad}.`;
       pushAdventure(s, op, { icon: 'boot', title: `Day ${s.hex.day}: Travel`, text });
     }
+  },
+
+  // Party travel by vote: op.to proposes a destination (the proposer agrees),
+  // op.agree casts a vote on op.voteId, op.cancel calls it off. Once every
+  // player with a living character agrees, the party sets off. The route is
+  // worked out here, where the whole map is known (players' copies are fogged).
+  'hex.vote'(s, op) {
+    const hx = s.hex;
+    if (op.cancel) {
+      if (hx.vote && (!op.voteId || hx.vote.id === op.voteId)) hx.vote = null;
+      return;
+    }
+    if (op.to) {
+      const [c, r] = op.to.map(n => n | 0);
+      if (!hx.party || c < 0 || r < 0 || c >= hx.cols || r >= hx.rows || (c === hx.party[0] && r === hx.party[1])) return;
+      hx.vote = { id: op.id, to: [c, r], by: op.by, ts: op.ts, votes: {} };
+      if (travelVoters(s).includes(op.by)) hx.vote.votes[op.by] = true;
+    } else {
+      if (!hx.vote || hx.vote.id !== op.voteId) return;
+      hx.vote.votes[op.by] = !!op.agree;
+    }
+    const v = hx.vote;
+    const voters = travelVoters(s);
+    if (!voters.length || !voters.every(n => v.votes[n] === true)) return;
+    const route = travelRoute(hx, hx.party, v.to);
+    const terrain = hx.hexes[hexKey(...v.to)]?.terrain;
+    REDUCERS['hex.moveParty'](s, {
+      id: op.id, ts: op.ts, by: op.by, to: v.to, dist: route?.steps || 0, road: route?.roadSteps || 0,
+      terrainLabel: HEX_TERRAINS[terrain]?.label?.toLowerCase(),
+    });
   },
 
   'hex.advanceDay'(s, op) {
@@ -778,6 +832,8 @@ const REDUCERS = {
       ch.tempHp = prev.tempHp;
       ch.conditions = prev.conditions;
       ch.deathSaves = prev.deathSaves;
+      ch.hitDice = hitDiceFor(ch.classes, hitDiceOf(prev));
+      ch.layOnHands = prev.layOnHands;
       ch.player = prev.player ?? ch.player;
       ch.color = prev.color || ch.color;
       // Imported gear is replaced; items added at the table stay
@@ -833,11 +889,18 @@ const REDUCERS = {
     if (slot) slot.used = Math.max(0, Math.min(slot.max, op.used | 0));
   },
 
+  // Short rest: spend hit dice (op.hitDice[id] = [{ die, value }], rolled by the
+  // client) and/or a flat op.heal[id]. Long rest: full HP, half the hit dice
+  // back, slots, Lay on Hands, and every concentration spell ends.
   'party.rest'(s, op) {
     const ids = op.id === 'all' ? Object.keys(s.party.chars) : [op.id];
+    const gains = [];
     for (const id of ids) {
       const ch = s.party.chars[id];
       if (!ch || (ch.conditions || []).includes('dead')) continue;
+      const before = ch.hp || 0;
+      const hd = hitDiceFor(ch.classes, hitDiceOf(ch));
+      let diceNote = '';
       if (ch.pact) ch.pact.used = 0;
       if (op.kind === 'long') {
         ch.hp = ch.maxHp;
@@ -845,13 +908,42 @@ const REDUCERS = {
         for (const sl of ch.slots || []) sl.used = 0;
         ch.deathSaves = { success: 0, fail: 0 };
         removeCondition(ch, 'unconscious');
-        if (ch.conditions?.includes('concentrating')) endConcentration(ch);
-      } else if (op.heal?.[id]) {
-        healCreature(s, { charId: id }, op.heal[id]);
+        endConcentration(ch);
+        let back = Math.max(1, Math.floor(hd.reduce((n, d) => n + d.max, 0) / 2));
+        let regained = 0;
+        for (const d of hd) {
+          const k = Math.min(d.used, back);
+          d.used -= k; back -= k; regained += k;
+        }
+        if (regained) diceNote = `${regained} hit ${regained === 1 ? 'die' : 'dice'} back`;
+        if (ch.layOnHands) ch.layOnHands.used = 0;
+      } else {
+        let heal = Math.max(0, op.heal?.[id] | 0);
+        const spent = [];
+        for (const { die, value } of op.hitDice?.[id] || []) {
+          const d = hd.find(x => x.die === die);
+          if (!d || d.used >= d.max) continue;
+          d.used++;
+          const v = Math.max(1, Math.min(die, value | 0));
+          heal += hitDieHeal(ch, v);
+          spent.push(`d${die}: ${v}`);
+        }
+        if (spent.length) diceNote = `${spent.length} hit ${spent.length === 1 ? 'die' : 'dice'} — ${spent.join(', ')}`;
+        if (heal) healCreature(s, { charId: id }, heal);
+      }
+      ch.hitDice = hd;
+      const gained = (ch.hp || 0) - before;
+      if (gained || diceNote) gains.push(`${ch.name} +${gained} HP${diceNote ? ` (${diceNote})` : ''}`);
+    }
+    // Monsters and summons stop concentrating too: hours have passed
+    if (op.kind === 'long' && op.id === 'all') {
+      for (const t of Object.values(s.battle.tokens)) {
+        if (!t.charId && (t.conditions || []).includes('concentrating')) endConcentration(t);
       }
     }
     const who = op.id === 'all' ? 'The party' : s.party.chars[op.id]?.name || 'Someone';
-    pushLog(s, op, { kind: 'heal', text: `${who} takes a ${op.kind} rest.` });
+    const detail = op.id === 'all' ? gains.join('; ') : gains[0]?.replace(/^.*? \+/, '+');
+    pushLog(s, op, { kind: 'heal', text: `${who} takes a ${op.kind} rest${detail ? ': ' + detail : ''}.` });
   },
 
   'party.item'(s, op) {
@@ -939,6 +1031,14 @@ const REDUCERS = {
   },
 };
 
+// Who has to agree before the party travels: every player with a living character
+export function travelVoters(state) {
+  const names = Object.values(state.party.chars)
+    .filter(c => c.player && !(c.conditions || []).includes('dead'))
+    .map(c => c.player);
+  return [...new Set(names)].sort();
+}
+
 function describeChar(ch) {
   const cls = (ch.classes || []).map(c => `${c.name} ${c.level}`).join(' / ');
   return [ch.race, cls].filter(Boolean).join(' · ');
@@ -962,7 +1062,7 @@ function healthState(hp, maxHp) {
 
 export function redactToken(t) {
   if (statsVisibleToPlayers(t)) return t;
-  const { hp, maxHp, tempHp, ac, saves, actions, initBonus, ...rest } = t;
+  const { hp, maxHp, tempHp, ac, saves, actions, initBonus, attacksPerAction, ...rest } = t;
   return { ...rest, redacted: true, health: healthState(hp ?? 0, maxHp ?? 0) };
 }
 
@@ -1040,6 +1140,7 @@ export function inspectBefore(op, state) {
   if (op.type === 'battle.updateToken' || op.type === 'battle.moveToken' || op.type === 'battle.removeToken') {
     return { wasHidden: !!state.battle.tokens[op.id]?.hidden };
   }
+  if (op.type === 'hex.vote') return { party: state.hex.party };
   return {};
 }
 
@@ -1093,6 +1194,10 @@ export function playerMessages(op, before, state) {
     }
     case 'hex.config':
       return [section('hex')];
+    // The room decides the outcome (route, revealed hexes); players get the result
+    case 'hex.vote':
+      return String(before.party) === String(state.hex.party)
+        ? [section('hex')] : [section('hex'), section('adventure'), section('stats')];
     default:
       return [opMsg];
   }
@@ -1130,6 +1235,6 @@ function actionMessages(op, state) {
 
 // Ops a player's browser can't resolve itself (it lacks monster numbers):
 // the room sends the player-facing messages back to the sender too.
-export const PLAYER_ROUND_TRIP = new Set(['battle.action']);
+export const PLAYER_ROUND_TRIP = new Set(['battle.action', 'hex.vote']);
 
 export { hexKey, parseHexKey };

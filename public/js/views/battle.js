@@ -6,14 +6,15 @@
 // ============================================================
 
 import { store, subscribe, onOp, dispatch, isDM, canEdit, myToken, avatarOf } from '../store.js';
-import { tokenView, healthFraction, healthLabel } from '../core/ops.js';
+import { tokenView, healthFraction, healthLabel, isWeaponAttack } from '../core/ops.js';
+import { layOnHandsOf, LAY_ON_HANDS } from '../core/classes.js';
 import { monsterArt } from '../constants.js';
 import { resolveAction, describeAction, unarmedStrike, upcastAction } from '../core/actions.js';
 import { areaOf, aimedFromSelf, creaturesInArea, areaCells } from '../core/aoe.js';
 import { computeVision, lightSources, seenLevel, visionOn } from '../core/vision.js';
 import { rollD20 } from '../core/dice.js';
 import { uid, escapeHtml } from '../core/util.js';
-import { h, $, toast } from '../ui/dom.js';
+import { h, $, toast, promptDialog } from '../ui/dom.js';
 import { drawScene, colLabel } from './battleRender.js';
 import { reachable, buildPath, cellKey, feetBetween } from './pathing.js';
 import * as fx from './fx.js';
@@ -285,12 +286,33 @@ function canControl(v) {
   return !!v && myToken(store.state.battle.tokens[v.id]);
 }
 
+// Paladins get Lay on Hands on the hotbar unless their action list has its own `loh` line
 function actionsFor(v) {
   const list = v.actions?.length ? v.actions : [unarmedStrike(10, 2)];
+  const ch = v.isPC && store.state.party.chars[v.charId];
+  if (ch && layOnHandsOf(ch) && !list.some(a => a.loh)) return [...list, LAY_ON_HANDS];
   return list;
 }
 
+// Lay on Hands pool { max, used } for a creature view, or null
+function lohPool(v) {
+  const ch = v.isPC && store.state.party.chars[v.charId];
+  return ch ? layOnHandsOf(ch) : null;
+}
+
+// Is this action spent for the turn? Weapon attacks stay open until every
+// Extra Attack is made; anything else needs the whole action
+function actionSpent(v, a, ts) {
+  if (a.cost === 'bonus') return !!ts.bonus;
+  if (ts.action) return true;
+  return !isWeaponAttack(a) && (ts.attacks || 0) > 0;
+}
+
 function slotAvailable(v, a) {
+  if (a.loh) {
+    const pool = lohPool(v);
+    return !pool || pool.used < pool.max;
+  }
   if (!a.slot || !v.isPC) return true;
   const ch = store.state.party.chars[v.charId];
   if (!ch) return true;
@@ -676,6 +698,7 @@ function hideArt() { artCard.style.display = 'none'; }
 function startTargeting(action) {
   const sel = selectedView();
   if (!sel || !canControl(sel)) return;
+  if (action.loh && !action.damage) { chooseLayOnHands(sel, action); return; }
   if (!slotAvailable(sel, action)) {
     if (!isDM()) { toast('No spell slots left for ' + action.name, true); return; }
     toast('No slots left — casting anyway (DM)');
@@ -685,6 +708,22 @@ function startTargeting(action) {
   setHint(action.radius
     ? (aimedFromSelf(action) ? `Aim the ${action.shape} and click · right-click to cancel` : `Click a point within ${action.range} ft · right-click to cancel`)
     : `Choose ${action.targets > 1 ? `up to ${action.targets} targets` : 'a target'} · right-click to cancel`);
+  renderHotbar();
+  dirty = true;
+}
+
+// Lay on Hands: pick how many HP to spend from the pool, then pick who to touch
+async function chooseLayOnHands(sel, action) {
+  const pool = lohPool(sel);
+  const left = pool ? pool.max - pool.used : 0;
+  if (pool && left <= 0) { toast('Lay on Hands pool is empty', true); return; }
+  const val = await promptDialog('Lay on Hands', pool ? `HP to restore (${left} left in the pool)` : 'HP to restore', String(Math.min(left || 5, 5)));
+  if (val === null) return;
+  const n = Math.min(pool ? left : Infinity, parseInt(val, 10) || 0);
+  if (n < 1) return;
+  if (selectedView()?.id !== sel.id) return;
+  ui.targeting = { base: action, levels: [], level: undefined, action: { ...action, damage: String(n) }, targets: [] };
+  setHint(`Touch a creature to restore ${n} HP · right-click to cancel`);
   renderHotbar();
   dirty = true;
 }
@@ -870,21 +909,26 @@ export function renderHotbar() {
   if (!mine) return;
 
   if (combat.active) {
+    const per = v.attacksPerAction || 1;
+    const attacksLeft = ts.attacks && !ts.action ? per - ts.attacks : 0;
     hotbar.append(h('div', { class: 'hb-economy' },
-      h('span', { class: 'pip action' + (ts.action ? ' used' : ''), title: 'Action' }),
+      h('span', { class: 'pip action' + (ts.action ? ' used' : attacksLeft ? ' partial' : ''), title: per > 1 ? `Action · Extra Attack: ${per} attacks per Attack action` : 'Action' }),
+      attacksLeft ? h('small', { class: 'hb-attacks', title: 'Attacks left in this Attack action' }, `${attacksLeft} atk`) : null,
       h('span', { class: 'pip bonus' + (ts.bonus ? ' used' : ''), title: 'Bonus action' })));
   }
 
   const acts = h('div', { class: 'hb-actions' });
   actionsFor(v).forEach((a, i) => {
     const noSlot = !slotAvailable(v, a);
-    const spent = combat.active && (a.cost === 'bonus' ? ts.bonus : ts.action);
+    const spent = combat.active && actionSpent(v, a, ts);
     const active = ui.targeting?.base.id === a.id && ui.targeting?.base.name === a.name;
+    const pool = a.loh ? lohPool(v) : null;
+    const extra = isWeaponAttack(a) && (v.attacksPerAction || 1) > 1 ? `\nExtra Attack: ${v.attacksPerAction} attacks per Attack action` : '';
     acts.append(h('button', {
       class: 'hb-action' + (active ? ' active' : '') + (noSlot || spent ? ' dim' : '') + (a.cost === 'bonus' ? ' bonus' : ''),
-      title: `${a.name}\n${describeAction(a)}${i < 9 ? `\nHotkey: ${i + 1}` : ''}`,
+      title: `${a.name}\n${describeAction(a)}${pool ? `\n${pool.max - pool.used}/${pool.max} HP left in the pool` : ''}${extra}${i < 9 ? `\nHotkey: ${i + 1}` : ''}`,
       onclick: () => (active ? cancelTargeting() : startTargeting(a)),
-    }, h('span', { class: 'ic' }, KIND_ICON[a.kind] || '⚔️'), h('span', { class: 'lbl' }, a.name), i < 9 ? h('kbd', {}, i + 1) : null));
+    }, h('span', { class: 'ic' }, a.loh ? '✋' : KIND_ICON[a.kind] || '⚔️'), h('span', { class: 'lbl' }, a.name, pool ? ` (${pool.max - pool.used})` : ''), i < 9 ? h('kbd', {}, i + 1) : null));
   });
   hotbar.append(acts);
 

@@ -62,7 +62,20 @@ or targets per level.
 **Concentration** — casting a `conc` spell makes the caster concentrate on it (ending
 any earlier one). Damage queues a CON save at DC max(10, half the damage); the hotbar and
 party card show a "Roll CON save" button, and the room resolves it (`battle.concentration`).
-Dropping to 0 HP or a long rest ends concentration.
+Dropping to 0 HP or a long rest ends concentration (a party-wide long rest also ends it
+for monsters and other tokens).
+
+**Extra Attack** (`core/classes.js`) — weapon and unarmed attacks are part of the Attack
+action: the action pip stays lit (with "N atk" left) until every attack is made. PCs get
+their count from class levels (Barbarian, Fighter, Monk, Paladin, Ranger 5 → 2; Fighter 11 →
+3, 20 → 4; Valor/Swords bards and Bladesingers 6 → 2), overridable in the character editor;
+monsters and NPCs set "Attacks per Attack action" in the token editor. A spell or other
+action after the first attack is not available that turn.
+
+**Lay on Hands** — paladins get a ✋ Lay on Hands hotbar action (touch, Action) healing from a
+pool of 5 × paladin level: pick the HP to spend, then the creature. The room never heals
+more than is left in the pool; a long rest refills it. To make it a bonus action (2024
+rules) add your own line with the `loh` flag: `Lay on Hands | heal | 0 | | 5 | | loh, bonus`.
 
 **Vision & light** (`core/vision.js`, per map, DM sets it in Build) — *Line of sight*:
 walls, closed doors, Fog and Dark block the party's sight. *Dynamic lighting*: cells must
@@ -96,13 +109,18 @@ where area is a radius (`20`) or size and shape (`15 cone`, `100 line`, `10 cube
 flags are `bonus`, `slot:N`, `pact`, `targets:N`, `nohalf`, `conc`, `up:1d6` (extra dice
 per slot level above the spell's), `up:target` (extra target per level), `cond:<name>`
 (applies that condition on a hit, a failed save, or to every target of an `auto`
-effect; repeatable, any name — e.g. `cond:prone`, `cond:outlined`). D&D Beyond
+effect; repeatable, any name — e.g. `cond:prone`, `cond:outlined`), `loh` (heals from the
+Lay on Hands pool; the amount is chosen when used). D&D Beyond
 imports fill in shapes, concentration, upcasting and darkvision.
 
 **Hexcrawl** — flat/pointy hex grid, terrain + icon + label painting, per-hex public
 and DM notes, map-image upload with size/offset/scale alignment, fog of war, party
 marker travel (distance in hexes and miles, auto-reveal, logged to the adventure log),
-day counter. DM-placed paths (`core/hexPaths.js`): drag across hexes to lay roads and
+day counter. *Travel votes*: players propose a destination (Travel tab → Propose travel,
+or a hex's "Propose travel here"); the proposer agrees automatically and the party sets off
+once every player with a living character agrees. The room works out the route on the
+unfogged map. The DM can travel immediately, cancel the vote, or put a hex to a vote; a
+DM move clears any open vote. DM-placed paths (`core/hexPaths.js`): drag across hexes to lay roads and
 trails (right-drag removes); each hex's `path` lists the neighbors it connects to. They
 draw over terrain and under icons, never replacing either. The party takes the quickest
 route, and steps along a path are 25% faster (cost 0.8), which the route preview,
@@ -112,7 +130,12 @@ distance/days tooltip and travel log reflect.
 sheet must be Public) or by uploading/pasting the v5 character JSON; re-sync keeps
 live HP and conditions. Cards: HP (damage/heal/temp), AC, speed, initiative, passive
 perception, ability scores, clickable spell & pact slots, conditions, death saves,
-inspiration, short/long rest, player claiming.
+inspiration, hit dice, Lay on Hands pool, short/long rest, player claiming.
+*Short rest*: spend hit dice (each rolls the die + CON modifier, at least 1) — from a
+character's card or, for the DM, for the whole party at once; warlocks regain pact slots.
+*Long rest*: full HP, half the total hit dice back (min 1), spell slots, Lay on Hands,
+death saves reset, concentration ends. Hit dice come from class levels (D&D Beyond imports
+carry the dice already spent).
 
 **Journal** — adventure log (session recaps, notes, and automatic events: travel,
 days, level-ups, deaths, NPCs met, encounters ended), searchable/filterable combat
