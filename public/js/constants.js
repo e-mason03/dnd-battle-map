@@ -90,6 +90,29 @@ export const MONSTER_TOKENS = [
   { type: 'plant',       label: 'Plant',       abbr: 'Pl', color: '#145a32', hp: 30, ac: 12, actions: 'Vine Lash | melee | 4 | 1d8+2 bludgeoning | 10' },
   { type: 'jackal',      label: 'Jackal',      abbr: 'Ja', color: '#a0743c', hp: 3, ac: 12, speed: 40, initBonus: 2,
     saves: { str: -1, dex: 2, con: 0, int: -4, wis: 1, cha: -2 }, actions: 'Bite | melee | 1 | 1d4-1 piercing | 5' },
+  // Basilisk (SRD): the bite's 2d6 poison is rolled in with its piercing. Petrifying Gaze is a
+  // trait (start of a creature's turn within 30 ft, if it can see the basilisk's eyes): bonus here
+  // so it doesn't use the bite. A failed save restrains; failing again on its next turn petrifies.
+  { type: 'basilisk',    label: 'Basilisk',    abbr: 'Bs', color: '#4f6d7a', hp: 52, ac: 15, speed: 20, size: 1, darkvision: 60, initBonus: -1,
+    saves: { str: 3, dex: -1, con: 2, int: -4, wis: -1, cha: -2 },
+    actions: 'Bite | melee | 5 | 4d6+3 piercing | 5\nPetrifying Gaze | save:con | 12 | | 30 | | bonus, nohalf, cond:restrained' },
+  // Young Basilisk (Out of the Abyss, CR 1): bite's 1d4 poison rolled in with its piercing; its
+  // Petrifying Gaze reaches 15 ft. Uses the Basilisk portrait (`art`).
+  { type: 'young-basilisk', label: 'Young Basilisk', abbr: 'yB', color: '#6b8a96', hp: 22, ac: 13, speed: 15, size: 1, darkvision: 60, initBonus: -1, art: 'basilisk',
+    saves: { str: 1, dex: -1, con: 2, int: -4, wis: -1, cha: -2 },
+    actions: 'Bite | melee | 3 | 2d4+1 piercing | 5\nPetrifying Gaze | save:con | 12 | | 15 | | bonus, nohalf, cond:restrained' },
+  // Wyvern (SRD): flies 80 ft (walks 20), so the map uses its flying speed. Multiattack is
+  // a bite and a stinger; on a stinger hit, roll Stinger Venom (bonus here so it doesn't use an attack)
+  { type: 'wyvern',      label: 'Wyvern',      abbr: 'Wy', color: '#8a4b2d', hp: 110, ac: 13, speed: 80, size: 2, darkvision: 60, initBonus: 0, attacksPerAction: 2,
+    saves: { str: 4, dex: 0, con: 3, int: -3, wis: 1, cha: -2 },
+    actions: 'Bite | melee | 7 | 2d6+4 piercing | 10\nStinger | melee | 7 | 2d6+4 piercing | 10\nClaws | melee | 7 | 2d8+4 slashing | 5\nStinger Venom | save:con | 15 | 7d6 poison | 10 | | bonus' },
+  // Sandworm (D&D Wiki homebrew, CR 9): burrows 30 ft and tunnels through rock at half that.
+  // Multiattack is a bite and a slam; on a slam hit, roll Slam Knockdown (bonus here so it
+  // doesn't use an attack). Vulnerable to necrotic and thunder; resists fire and nonmagical
+  // weapons; immune to poison, blinded and poisoned; blindsight 30 ft, tremorsense 60 ft.
+  { type: 'sandworm',    label: 'Sandworm',    abbr: 'Sw', color: '#b08d57', hp: 149, ac: 18, speed: 40, size: 3, initBonus: 2, attacksPerAction: 2,
+    saves: { str: 9, dex: 2, con: 9, int: -4, wis: -1, cha: -4 },
+    actions: 'Bite | melee | 9 | 2d10+5 piercing | 15\nSlam | melee | 9 | 3d8+5 bludgeoning | 30\nSlam Knockdown | save:str | 15 | | 30 | | bonus, nohalf, cond:prone' },
   { type: 'npc',         label: 'NPC',         abbr: 'NP', color: '#2e6b8a', hp: 10, ac: 10, actions: 'Club | melee | 2 | 1d4 bludgeoning | 5' },
 ];
 
@@ -98,9 +121,9 @@ export const ALL_TOKENS = [...PLAYER_TOKENS, ...MONSTER_TOKENS];
 // Monster portraits shown when hovering a token (public/img/monsters/<slug>.jpg).
 // To add one, drop a resized image in that folder and list its slug here.
 export const MONSTER_ART = {
-  'bandit': 'Bandit', 'death-dog': 'Death Dog', 'goblin': 'Goblin', 'green-hag': 'Green Hag', 'jackal': 'Jackal', 'lich': 'Lich',
-  'night-hag': 'Night Hag', 'ogre': 'Ogre', 'skeleton': 'Skeleton', 'skeleton-archer': 'Skeleton Archer', 'vampire': 'Vampire',
-  'vampire-spawn': 'Vampire Spawn', 'wolf': 'Wolf', 'zombie': 'Zombie',
+  'bandit': 'Bandit', 'basilisk': 'Basilisk', 'death-dog': 'Death Dog', 'goblin': 'Goblin', 'green-hag': 'Green Hag', 'jackal': 'Jackal', 'lich': 'Lich',
+  'night-hag': 'Night Hag', 'ogre': 'Ogre', 'sandworm': 'Sandworm', 'skeleton': 'Skeleton', 'skeleton-archer': 'Skeleton Archer', 'vampire': 'Vampire',
+  'vampire-spawn': 'Vampire Spawn', 'wolf': 'Wolf', 'wyvern': 'Wyvern', 'zombie': 'Zombie',
 };
 // Art painted as a full scene rather than on a white background; the card
 // shows these edge to edge instead of blending them into the parchment

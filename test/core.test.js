@@ -880,3 +880,45 @@ test('hexcrawl travel vote: the party moves only when every player agrees', () =
   applyOp(s, op({ type: 'hex.vote', voteId: s.hex.vote.id, cancel: true }));
   assert.equal(s.hex.vote, null);
 });
+
+test('Wyvern template (SRD stat block) and portraits', async () => {
+  const { monsterArt } = await import('../public/js/constants.js');
+  const w = MONSTER_TOKENS.find(m => m.type === 'wyvern');
+  assert.deepEqual([w.label, w.hp, w.ac, w.size, w.darkvision, w.attacksPerAction, w.saves.con], ['Wyvern', 110, 13, 2, 60, 2, 3]);
+  const [bite, stinger, claws, venom] = parseActionText(w.actions);
+  assert.deepEqual([bite.bonus, bite.damage, bite.range], [7, '2d6+4', 10]);
+  assert.deepEqual([stinger.range, claws.damage, claws.dmgType], [10, '2d8+4', 'slashing']);
+  assert.deepEqual([venom.kind, venom.save, venom.dc, venom.damage, venom.dmgType, venom.half, venom.cost], ['save', 'con', 15, '7d6', 'poison', true, 'bonus']);
+  assert.equal(monsterArt({ name: 'Wyvern 2' }).url, 'img/monsters/wyvern.jpg');
+});
+
+test('Basilisk template (SRD stat block)', async () => {
+  const { monsterArt } = await import('../public/js/constants.js');
+  const b = MONSTER_TOKENS.find(m => m.type === 'basilisk');
+  assert.deepEqual([b.label, b.hp, b.ac, b.speed, b.size, b.darkvision, b.initBonus], ['Basilisk', 52, 15, 20, 1, 60, -1]);
+  const [bite, gaze] = parseActionText(b.actions);
+  assert.deepEqual([bite.kind, bite.bonus, bite.damage, bite.range], ['melee', 5, '4d6+3', 5]);
+  assert.deepEqual([gaze.kind, gaze.save, gaze.dc, gaze.damage, gaze.range, gaze.cost, gaze.conds], ['save', 'con', 12, '', 30, 'bonus', ['restrained']]);
+  assert.equal(monsterArt({ name: 'Basilisk 2' }).url, 'img/monsters/basilisk.jpg');
+});
+
+test('Sandworm template (homebrew stat block)', async () => {
+  const { monsterArt } = await import('../public/js/constants.js');
+  const w = MONSTER_TOKENS.find(m => m.type === 'sandworm');
+  assert.deepEqual([w.label, w.hp, w.ac, w.speed, w.size, w.initBonus, w.attacksPerAction, w.saves.str, w.saves.con], ['Sandworm', 149, 18, 40, 3, 2, 2, 9, 9]);
+  const [bite, slam, knock] = parseActionText(w.actions);
+  assert.deepEqual([bite.bonus, bite.damage, bite.dmgType, bite.range], [9, '2d10+5', 'piercing', 15]);
+  assert.deepEqual([slam.bonus, slam.damage, slam.dmgType, slam.range], [9, '3d8+5', 'bludgeoning', 30]);
+  assert.deepEqual([knock.save, knock.dc, knock.cost, knock.half, knock.conds], ['str', 15, 'bonus', false, ['prone']]);
+  assert.equal(monsterArt({ name: 'Sandworm 2' }).url, 'img/monsters/sandworm.jpg');
+});
+
+test('Young Basilisk template (OotA stat block) shares the Basilisk portrait', async () => {
+  const { monsterArt } = await import('../public/js/constants.js');
+  const y = MONSTER_TOKENS.find(m => m.type === 'young-basilisk');
+  assert.deepEqual([y.label, y.hp, y.ac, y.speed, y.size, y.darkvision, y.initBonus, y.saves.con], ['Young Basilisk', 22, 13, 15, 1, 60, -1, 2]);
+  const [bite, gaze] = parseActionText(y.actions);
+  assert.deepEqual([bite.bonus, bite.damage, bite.range], [3, '2d4+1', 5]);
+  assert.deepEqual([gaze.save, gaze.dc, gaze.range, gaze.cost, gaze.conds], ['con', 12, 15, 'bonus', ['restrained']]);
+  assert.equal(monsterArt({ name: 'Young Basilisk 2', art: y.art }).url, 'img/monsters/basilisk.jpg');
+});
