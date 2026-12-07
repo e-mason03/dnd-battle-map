@@ -287,7 +287,7 @@ const TOUCHES = {
   'party.upsertChar': ['party', 'adventure'], 'party.updateChar': ['party'], 'party.hp': ['party', 'log'],
   'party.slot': ['party'], 'party.rest': ['party', 'battle', 'log'], 'party.removeChar': ['party', 'battle'],
   'battle.concentration': ['battle', 'party', 'log', 'stats'], 'battle.setVision': ['map'],
-  'party.claim': ['party'], 'party.item': ['party'], 'party.itemRemove': ['party'], 'party.itemMove': ['party'],
+  'party.claim': ['party'], 'party.gold': ['party', 'log'], 'party.item': ['party'], 'party.itemRemove': ['party'], 'party.itemMove': ['party'],
   'npc.upsert': ['npcs', 'adventure'], 'npc.remove': ['npcs'],
   'log.add': ['log'], 'dice.roll': ['log', 'stats'],
   'adventure.add': ['adventure', 'stats'], 'adventure.update': ['adventure'], 'adventure.remove': ['adventure', 'stats'],
@@ -367,6 +367,9 @@ export function canApply(op, user, state) {
       return op.owner === 'party' || ownsChar(op.owner) || 'Not your character';
     case 'party.itemMove':
       return op.from === 'party' || ownsChar(op.from) || 'Not your character';
+    // Gold: anyone can use the party purse; a character's purse is its player's
+    case 'party.gold':
+      return op.owner === 'party' || ownsChar(op.owner) || 'Not your character';
     case 'adventure.update':
     case 'adventure.remove': {
       const e = state.adventure.find(x => x.id === op.id);
@@ -833,6 +836,8 @@ const REDUCERS = {
       ch.conditions = prev.conditions;
       ch.deathSaves = prev.deathSaves;
       ch.hitDice = hitDiceFor(ch.classes, hitDiceOf(prev));
+      // Once gold changes at the table, the table's count wins over the sheet's
+      if (prev.goldTracked) { ch.gold = prev.gold; ch.goldTracked = true; }
       ch.layOnHands = prev.layOnHands;
       ch.player = prev.player ?? ch.player;
       ch.color = prev.color || ch.color;
@@ -944,6 +949,35 @@ const REDUCERS = {
     const who = op.id === 'all' ? 'The party' : s.party.chars[op.id]?.name || 'Someone';
     const detail = op.id === 'all' ? gains.join('; ') : gains[0]?.replace(/^.*? \+/, '+');
     pushLog(s, op, { kind: 'heal', text: `${who} takes a ${op.kind} rest${detail ? ': ' + detail : ''}.` });
+  },
+
+  // Gold in whole gp. amount > 0 adds, < 0 spends (never below 0); with
+  // op.to, moves that much from op.owner's purse to another (or the party's)
+  'party.gold'(s, op) {
+    const amount = Math.trunc(+op.amount || 0);
+    const purse = o => (o === 'party' ? s.party : s.party.chars[o]);
+    const from = purse(op.owner);
+    if (!from || !amount) return;
+    const name = o => (o === 'party' ? 'the party purse' : s.party.chars[o].name);
+    const gp = n => `${n.toLocaleString('en-US')} gp`;
+    if (op.to) {
+      const to = purse(op.to);
+      const n = Math.min(Math.abs(amount), from.gold || 0);
+      if (!to || to === from || !n) return;
+      from.gold = (from.gold || 0) - n;
+      to.gold = (to.gold || 0) + n;
+      from.goldTracked = to.goldTracked = true;
+      const who = op.owner === 'party' ? 'The party purse' : name(op.owner);
+      pushLog(s, op, { kind: 'note', text: `${who} ${op.owner === 'party' ? 'pays out' : 'gives'} ${gp(n)} to ${name(op.to)}.` });
+      return;
+    }
+    const before = from.gold || 0;
+    from.gold = Math.max(0, before + amount);
+    from.goldTracked = true;
+    const n = Math.abs(from.gold - before);
+    if (!n) return;
+    const who = op.owner === 'party' ? 'The party purse' : name(op.owner);
+    pushLog(s, op, { kind: 'note', text: `${who} ${amount > 0 ? 'gains' : 'spends'} ${gp(n)}${op.note ? ` (${String(op.note).slice(0, 80)})` : ''}. Now ${gp(from.gold)}.` });
   },
 
   'party.item'(s, op) {

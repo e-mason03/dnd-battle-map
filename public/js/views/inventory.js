@@ -56,7 +56,7 @@ function charSection(ch) {
       ch.player ? h('span', { class: 'tag' }, ch.player) : null,
       h('span', { class: 'grow' }),
       h('span', { class: 'muted' }, countLabel(items)),
-      h('span', { class: 'inv-gold', title: 'Gold (from the character sheet)' }, `${ch.gold || 0} gp`),
+      goldButton(ch.id, ch.gold),
       canEditBag(ch.id) ? h('button', { class: 'btn tiny', onclick: e => { e.stopPropagation(); openItemEditor(ch.id, { cat: 'gear' }); } }, '＋ Add') : null),
     open ? h('div', { class: 'inv-groups' }, [...CHAR_GROUPS, ...extra].map(cat => group(ch.id, cat, items))) : null);
 }
@@ -70,8 +70,60 @@ function partySection() {
       h('b', { class: 'inv-name' }, 'Party Items'),
       h('span', { class: 'grow' }),
       h('span', { class: 'muted' }, countLabel(items)),
+      goldButton('party', store.state.party.gold),
       h('button', { class: 'btn tiny', onclick: () => openItemEditor('party', { cat: 'misc' }) }, '＋ Add')),
     h('div', { class: 'inv-groups' }, [...PARTY_GROUPS, ...extra].map(cat => group('party', cat, items))));
+}
+
+// ------------------------------------------------------------
+// Gold
+// ------------------------------------------------------------
+
+const fmtGp = n => `${(n || 0).toLocaleString('en-US')} gp`;
+
+function goldButton(owner, gold) {
+  if (!canEditBag(owner)) return h('span', { class: 'inv-gold', title: 'Gold' }, '💰 ', fmtGp(gold));
+  return h('button', { class: 'inv-gold btn tiny', title: 'Add, spend or give gold', onclick: e => { e.stopPropagation(); openGold(owner); } }, '💰 ', fmtGp(gold));
+}
+
+function openGold(owner) {
+  const purse = () => (owner === 'party' ? store.state.party.gold : store.state.party.chars[owner]?.gold) || 0;
+  const amount = h('input', { type: 'number', min: 1, step: 1, placeholder: 'gp', class: 'gold-amt' });
+  const note = h('input', { type: 'text', maxlength: 80, placeholder: 'What for? (optional) — loot, a room at the inn…' });
+  const now = h('b', {}, fmtGp(purse()));
+  const others = [
+    owner !== 'party' ? ['party', '⚜ Party purse'] : null,
+    ...Object.values(store.state.party.chars).filter(c => c.id !== owner).sort((a, b) => a.name.localeCompare(b.name)).map(c => [c.id, c.name]),
+  ].filter(Boolean);
+  const to = h('select', {}, others.map(([v, l]) => h('option', { value: v }, l)));
+  const read = () => {
+    const n = Math.trunc(+amount.value);
+    if (!n || n < 1) { amount.focus(); return 0; }
+    return n;
+  };
+  const send = o => {
+    dispatch({ type: 'party.gold', owner, ...o });
+    amount.value = '';
+    note.value = '';
+    now.textContent = fmtGp(purse());
+    amount.focus();
+  };
+  const unsub = subscribe(changed => { if (changed.has('party') || changed.has('*')) now.textContent = fmtGp(purse()); });
+  openModal({
+    title: `💰 ${owner === 'party' ? 'Party purse' : ownerName(owner) + "'s gold"}`,
+    onClose: unsub,
+    body: h('div', { class: 'gold-box' },
+      h('p', {}, 'Now: ', now),
+      h('div', { class: 'row' }, amount,
+        h('button', { class: 'btn good', onclick: () => { const n = read(); if (n) send({ amount: n, note: note.value.trim() }); } }, '＋ Add'),
+        h('button', { class: 'btn danger', onclick: () => { const n = read(); if (n) send({ amount: -n, note: note.value.trim() }); } }, '− Spend')),
+      note,
+      others.length ? h('div', { class: 'row' }, h('span', { class: 'muted' }, 'or give it to'), to,
+        h('button', { class: 'btn', onclick: () => { const n = read(); if (n) send({ amount: n, to: to.value }); } }, 'Give')) : null,
+      h('p', { class: 'hint' }, 'Everyone sees gold changes in the log. You can give away only what you have.')),
+    actions: [{ label: 'Done' }],
+  });
+  amount.addEventListener('keydown', e => { if (e.key === 'Enter') { const n = read(); if (n) send({ amount: n, note: note.value.trim() }); } });
 }
 
 function countLabel(items) {

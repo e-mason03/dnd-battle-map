@@ -14,6 +14,7 @@ import { openInventory } from './inventory.js';
 import { rollConcentration } from './battle.js';
 import { rollDie } from '../core/dice.js';
 import { attacksFor, hitDiceFor, hitDiceOf, layOnHandsOf } from '../core/classes.js';
+import { parseSkillProfs, skillProfsToText } from '../core/checks.js';
 
 let root;
 
@@ -311,6 +312,7 @@ function openEditor(ch, isNew) {
     avatar: inp(ch.avatar || '', 'url', { placeholder: 'https://…' }), color: inp(ch.color || '#2e6b8a', 'color'),
     xp: inp(ch.xp || 0),
     attacks: inp(ch.attacksPerAction || attacksFor(ch.classes), 'number', { min: 1, max: 4 }),
+    skills: inp(skillProfsToText(ch.skillProfs), 'text', { placeholder: 'Perception, Stealth (expertise), Athletics' }),
   };
   const ab = ABILITIES.map(k => inp(ch.abilities?.[k] ?? 10));
   const sv = ABILITIES.map(k => inp(ch.saves?.[k] ?? 0));
@@ -325,6 +327,7 @@ function openEditor(ch, isNew) {
       field('Initiative bonus', f.initBonus), field('Proficiency', f.profBonus), field('Passive Perception', f.passivePerception), field('XP', f.xp),
       field('Spell save DC', f.spellDc), field('Spell attack', f.spellAttack), field('Spell slots', f.slots), field('Pact slots', f.pact),
       field('Attacks per Attack action', f.attacks, 'Extra Attack — filled in from class levels'),
+      h('div', { class: 'span2' }, field('Skill proficiencies', f.skills, 'Comma separated; add "(expertise)" or * for double proficiency. Used by the dice tray\'s Checks tab.')),
       h('div', { class: 'span2' }, h('div', { class: 'section-title' }, 'Ability scores'), h('div', { class: 'saves-row' }, ABILITIES.map((k, i) => h('label', {}, h('small', {}, k.toUpperCase()), ab[i])))),
       h('div', { class: 'span2' }, h('div', { class: 'section-title' }, 'Saving throw bonuses'), h('div', { class: 'saves-row' }, ABILITIES.map((k, i) => h('label', {}, h('small', {}, k.toUpperCase()), sv[i])))),
       field('Portrait URL', f.avatar), field('Token color', f.color),
@@ -353,6 +356,7 @@ function openEditor(ch, isNew) {
         };
         next.hp = Math.min(next.hp, next.maxHp);
         next.hitDice = hitDiceFor(next.classes, hitDiceOf(ch));
+        next.skillProfs = parseSkillProfs(f.skills.value);
         // Untouched → keep following the class levels; changed → an override
         const atk = Math.max(1, +f.attacks.value | 0);
         const shown = ch.attacksPerAction || attacksFor(ch.classes);

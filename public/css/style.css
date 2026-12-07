@@ -553,3 +553,17 @@ body:not([data-view=battle]):not([data-view=hex]) .dice-pops { right: 16px; }
 .vote-list { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 13px; }
 .vote-who { color: var(--text2); }
 .vote-who.online { color: var(--text); }
+.hb-action-wrap { position: relative; flex-shrink: 0; display: flex; flex-direction: column; align-items: center; gap: 2px; }
+.hb-throw { font-size: 9px; line-height: 1; padding: 2px 4px; border-radius: 6px; border: 1px solid var(--border2); background: var(--panel2); color: var(--text2); cursor: pointer; white-space: nowrap; }
+.hb-throw:hover { border-color: var(--gold); color: var(--text); }
+.hb-throw.on { border-color: #e67e22; color: #f5c48a; }
+.gold-box { display: flex; flex-direction: column; gap: 10px; }
+.gold-box .row { align-items: center; gap: 8px; }
+.gold-amt { width: 110px; }
+.dice-tabs { margin: -4px -4px 2px; }
+.chk-grid { display: grid; grid-template-columns: repeat(6, 1fr); gap: 4px; }
+.chk-btn { display: flex; flex-direction: column; align-items: center; padding: 4px 0; border-radius: 6px; border: 1px solid var(--border2); background: var(--panel2); color: var(--text); cursor: pointer; }
+.chk-btn:hover { border-color: var(--gold); }
+.chk-btn small { font-size: 9px; color: var(--text2); }
+.chk-adv { gap: 4px; }
+.chk-char, .chk-skill { width: 100%; }

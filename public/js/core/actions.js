@@ -13,7 +13,8 @@ import { COVER_BONUS } from './cover.js';
 //   flags (comma separated): bonus, slot:3, pact, targets:3, nohalf, conc,
 //     up:1d6 (extra dice per slot level above the spell's), up:target (extra target per level),
 //     cond:prone (condition applied on a hit / failed save; repeatable),
-//     loh (heals from the paladin's Lay on Hands pool; the amount is chosen when used)
+//     loh (heals from the paladin's Lay on Hands pool; the amount is chosen when used),
+//     thrown:20 (a melee weapon that can also be thrown that far; toggled on the hotbar)
 export function parseActionLine(line) {
   const parts = line.split('|').map(s => s.trim());
   if (!parts[0]) return null;
@@ -38,6 +39,7 @@ export function parseActionLine(line) {
     else if (f === 'nohalf') a.half = false;
     else if (f === 'conc') a.conc = true;
     else if (f === 'loh') a.loh = true;
+    else if (/^thrown(:\d+)?$/.test(f)) a.thrown = parseInt(f.slice(7), 10) || thrownRange(name) || 20;
     else if (f === 'up:target') a.upcast = { targets: 1 };
     else if (f.startsWith('cond:') && f.length > 5) (a.conds ||= []).push(f.slice(5).trim());
     else if (/^up:\d+d\d+$/.test(f)) a.upcast = { dice: f.slice(3) };
@@ -51,7 +53,7 @@ export function actionToLine(a) {
   const kind = a.kind === 'save' ? `save:${a.save}` : a.kind;
   const num = a.kind === 'save' ? a.dc : (a.bonus ?? 0);
   const flags = [a.cost === 'bonus' && 'bonus', a.slot && `slot:${a.slot}`, a.pact && 'pact', a.targets > 1 && `targets:${a.targets}`, a.half === false && 'nohalf',
-    a.conc && 'conc', a.loh && 'loh', a.upcast?.dice && `up:${a.upcast.dice}`, a.upcast?.targets && 'up:target', ...(a.conds || []).map(c => `cond:${c}`)].filter(Boolean).join(', ');
+    a.conc && 'conc', a.loh && 'loh', a.thrown && `thrown:${a.thrown}`, a.upcast?.dice && `up:${a.upcast.dice}`, a.upcast?.targets && 'up:target', ...(a.conds || []).map(c => `cond:${c}`)].filter(Boolean).join(', ');
   const area = a.radius ? `${a.radius}${a.shape ? ' ' + a.shape : ''}` : '';
   return [a.name, kind, num, `${a.damage || ''} ${a.dmgType || ''}`.trim(), a.range || '', area, flags].join(' | ')
     .replace(/(\s\|\s)+$/, '').replace(/\|  (?=\|)/g, '| ');   // empty fields read "| |
@@ -65,6 +67,27 @@ export function unarmedStrike(str = 10, prof = 2) {
   return { id: 'unarmed', name: 'Unarmed Strike', kind: 'melee', bonus: m + prof, damage: String(Math.max(1, 1 + m)), dmgType: 'bludgeoning', range: 5, radius: 0, cost: 'action', targets: 1, slot: 0 };
 }
 
+// Normal range of common thrown weapons (PHB), for actions that don't say
+const THROWN_WEAPONS = { javelin: 30, handaxe: 20, dagger: 20, spear: 20, 'light hammer': 20, trident: 20 };
+export function thrownRange(name) {
+  const n = String(name || '').toLowerCase();
+  const key = Object.keys(THROWN_WEAPONS).find(k => new RegExp(`\\b${k}s?\\b`).test(n));
+  return key ? THROWN_WEAPONS[key] : 0;
+}
+
+// A melee action that can be thrown: flagged, or a well-known thrown weapon
+export function withThrown(a) {
+  if (a.thrown || a.kind !== 'melee' || a.isSpell) return a;
+  const r = thrownRange(a.name);
+  return r ? { ...a, thrown: r } : a;
+}
+
+// The same weapon, thrown: a ranged attack out to its thrown range
+export function asThrown(a) {
+  if (!a.thrown) return a;
+  return { ...a, kind: 'ranged', range: a.thrown, name: `${a.name} (thrown)`, baseName: a.name };
+}
+
 export function describeAction(a) {
   const bits = [];
   if (a.kind === 'save') bits.push(`DC ${a.dc} ${a.save?.toUpperCase()}`);
@@ -76,6 +99,7 @@ export function describeAction(a) {
   if (a.upcast) bits.push(`+${a.upcast.dice || '1 target'} per higher slot`);
   if (a.conc) bits.push('concentration');
   if (a.loh) bits.push('Lay on Hands pool');
+  if (a.thrown) bits.push(`thrown ${a.thrown} ft`);
   if (a.conds?.length) bits.push(a.conds.join(', '));
   if (a.cost === 'bonus') bits.push('bonus action');
   return bits.join(' · ');

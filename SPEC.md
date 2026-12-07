@@ -72,6 +72,12 @@ their count from class levels (Barbarian, Fighter, Monk, Paladin, Ranger 5 → 2
 monsters and NPCs set "Attacks per Attack action" in the token editor. A spell or other
 action after the first attack is not available that turn.
 
+**Thrown weapons** — melee weapons that can be thrown (javelin, handaxe, dagger, spear,
+light hammer, trident, or any action with `thrown:N`) get a ⚔ melee / 🎯 throw switch under
+their hotbar button. Thrown, the attack becomes ranged out to the thrown range and the log says
+"Javelin (thrown)". Clicking a target out of reach but within throwing range throws it once.
+D&D Beyond imports flag thrown weapons; older characters pick them up by name.
+
 **Lay on Hands** — paladins get a ✋ Lay on Hands hotbar action (touch, Action) healing from a
 pool of 5 × paladin level: pick the HP to spend, then the creature. The room never heals
 more than is left in the pool; a long rest refills it. To make it a bonus action (2024
@@ -107,7 +113,8 @@ cancelled only before the first die is rolled. The DM's rolls stay instant.
 `Name | melee/ranged/spell/save:dex/heal/auto | to-hit or DC | dice type | range ft | area | flags`
 where area is a radius (`20`) or size and shape (`15 cone`, `100 line`, `10 cube`), and
 flags are `bonus`, `slot:N`, `pact`, `targets:N`, `nohalf`, `conc`, `up:1d6` (extra dice
-per slot level above the spell's), `up:target` (extra target per level), `cond:<name>`
+per slot level above the spell's), `up:target` (extra target per level), `thrown:N` (a melee weapon that can also be thrown
+N ft), `cond:<name>`
 (applies that condition on a hit, a failed save, or to every target of an `auto`
 effect; repeatable, any name — e.g. `cond:prone`, `cond:outlined`), `loh` (heals from the
 Lay on Hands pool; the amount is chosen when used). D&D Beyond
@@ -147,4 +154,13 @@ awards (Butcher, Biggest Hit, Field Medic, Grim Reaper, Sharpshooter, Blessed/Cu
 Dice, Nemesis…); leaderboards; a full numbers table; per-player dice luck.
 
 **Dice tray** — build any pool; rolls broadcast to the table and feed the dice-luck
-stats; the DM can roll secretly.
+stats; the DM can roll secretly. The *Checks* tab rolls ability checks, saving throws,
+skills and initiative for your character (the DM picks any character) with advantage or
+disadvantage, adding the sheet's bonuses: skill proficiency and expertise, Jack of All
+Trades and flat bonuses come from D&D Beyond imports, or the editor's "Skill proficiencies"
+field (characters without them use the ability modifier).
+
+**Gold** — the Inventory shows each character's gold and a party purse. The DM and a
+character's player can add, spend (never below 0) or give gold to another character or the
+purse; anyone can use the purse. Changes are logged. A character's gold follows its D&D
+Beyond sheet until it is changed at the table; after that, re-syncs keep the table's count.
