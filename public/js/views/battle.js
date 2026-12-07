@@ -9,7 +9,7 @@ import { store, subscribe, onOp, dispatch, isDM, canEdit, myToken, avatarOf } fr
 import { tokenView, healthFraction, healthLabel, isWeaponAttack } from '../core/ops.js';
 import { layOnHandsOf, LAY_ON_HANDS } from '../core/classes.js';
 import { monsterArt } from '../constants.js';
-import { resolveAction, describeAction, unarmedStrike, upcastAction } from '../core/actions.js';
+import { resolveAction, describeAction, unarmedStrike, upcastAction, withThrown, asThrown } from '../core/actions.js';
 import { areaOf, aimedFromSelf, creaturesInArea, areaCells } from '../core/aoe.js';
 import { computeVision, lightSources, seenLevel, visionOn } from '../core/vision.js';
 import { rollD20 } from '../core/dice.js';
@@ -32,6 +32,7 @@ const ui = {
   selectedId: null,
   targeting: null,              // { action, targets: [ids] }
   adv: 0,
+  thrown: new Set(),            // `${tokenId}:${action name}` of weapons set to Thrown
   hover: null,                  // { c, r, x, y (cell floats), tokenId }
   drag: null,
   settings: { grid: true, coords: false, previewVision: false },
@@ -288,10 +289,28 @@ function canControl(v) {
 
 // Paladins get Lay on Hands on the hotbar unless their action list has its own `loh` line
 function actionsFor(v) {
-  const list = v.actions?.length ? v.actions : [unarmedStrike(10, 2)];
+  const list = (v.actions?.length ? v.actions : [unarmedStrike(10, 2)]).map(withThrown);
   const ch = v.isPC && store.state.party.chars[v.charId];
   if (ch && layOnHandsOf(ch) && !list.some(a => a.loh)) return [...list, LAY_ON_HANDS];
   return list;
+}
+
+// Melee / thrown: a thrown weapon is used the way its hotbar toggle says
+const throwKey = (v, a) => `${v.id}:${a.name}`;
+const isThrowing = (v, a) => !!a.thrown && ui.thrown.has(throwKey(v, a));
+const asUsed = (v, a) => (isThrowing(v, a) ? asThrown(a) : a);
+const sameAction = (tg, a) => tg && tg.base.id === a.id && (tg.base.baseName || tg.base.name) === a.name;
+
+function toggleThrow(v, a) {
+  const k = throwKey(v, a);
+  if (ui.thrown.has(k)) ui.thrown.delete(k); else ui.thrown.add(k);
+  const tg = ui.targeting;
+  if (sameAction(tg, a)) {
+    tg.base = tg.action = asUsed(v, a);
+    setHint(`Choose a target for ${tg.action.name} (${tg.action.range} ft) · right-click to cancel`);
+  }
+  renderHotbar();
+  dirty = true;
 }
 
 // Lay on Hands pool { max, used } for a creature view, or null
@@ -593,7 +612,7 @@ function bindInput() {
     const sel = selectedView();
     if (sel && canControl(sel) && /^[1-9]$/.test(e.key)) {
       const a = actionsFor(sel)[parseInt(e.key, 10) - 1];
-      if (a) startTargeting(a);
+      if (a) startTargeting(asUsed(sel, a));
     }
     if (e.key.toLowerCase() === 'e' && sel && canControl(sel) && currentTurnId() === sel.id) endTurn();
   });
@@ -787,7 +806,18 @@ function handleTargetClick(c, r) {
   }
   const t = inMap(c, r) ? tokenAt(c, r) : null;
   if (!t) return;
-  if (feetBetween(sel, t) > a.range) { toast(`Out of range (${feetBetween(sel, t)} ft)`, true); return; }
+  if (feetBetween(sel, t) > a.range && a.thrown && a.kind === 'melee' && feetBetween(sel, t) <= a.thrown && !tg.targets.length) {
+    // Out of reach but within throwing range: throw it (just this once)
+    tg.base = tg.action = asThrown(a);
+    toast(`Throwing ${a.name} (${feetBetween(sel, t)} ft)`);
+    handleTargetClick(c, r);
+    renderHotbar();
+    return;
+  }
+  if (feetBetween(sel, t) > a.range) {
+    toast(`Out of range (${feetBetween(sel, t)} ft)${a.thrown && a.kind === 'melee' ? ` — ${a.name} can be thrown ${a.thrown} ft` : ''}`, true);
+    return;
+  }
   if (t.id !== sel.id && coverFor(sel, t) === 'total') { toast(`No line of sight to ${t.name} (total cover)`, true); return; }
   tg.targets.push(t.id);
   if (tg.targets.length >= (a.targets || 1)) {
@@ -921,14 +951,23 @@ export function renderHotbar() {
   actionsFor(v).forEach((a, i) => {
     const noSlot = !slotAvailable(v, a);
     const spent = combat.active && actionSpent(v, a, ts);
-    const active = ui.targeting?.base.id === a.id && ui.targeting?.base.name === a.name;
+    const active = sameAction(ui.targeting, a);
+    const throwing = isThrowing(v, a);
     const pool = a.loh ? lohPool(v) : null;
     const extra = isWeaponAttack(a) && (v.attacksPerAction || 1) > 1 ? `\nExtra Attack: ${v.attacksPerAction} attacks per Attack action` : '';
-    acts.append(h('button', {
+    const btn = h('button', {
       class: 'hb-action' + (active ? ' active' : '') + (noSlot || spent ? ' dim' : '') + (a.cost === 'bonus' ? ' bonus' : ''),
       title: `${a.name}\n${describeAction(a)}${pool ? `\n${pool.max - pool.used}/${pool.max} HP left in the pool` : ''}${extra}${i < 9 ? `\nHotkey: ${i + 1}` : ''}`,
-      onclick: () => (active ? cancelTargeting() : startTargeting(a)),
-    }, h('span', { class: 'ic' }, a.loh ? '✋' : KIND_ICON[a.kind] || '⚔️'), h('span', { class: 'lbl' }, a.name, pool ? ` (${pool.max - pool.used})` : ''), i < 9 ? h('kbd', {}, i + 1) : null));
+      onclick: () => (active ? cancelTargeting() : startTargeting(asUsed(v, a))),
+    }, h('span', { class: 'ic' }, a.loh ? '✋' : throwing ? '🎯' : KIND_ICON[a.kind] || '⚔️'), h('span', { class: 'lbl' }, a.name, pool ? ` (${pool.max - pool.used})` : ''), i < 9 ? h('kbd', {}, i + 1) : null);
+    if (!a.thrown) { acts.append(btn); return; }
+    // Thrown weapons: a switch under the button flips between melee and a throw
+    acts.append(h('div', { class: 'hb-action-wrap' }, btn,
+      h('button', {
+        class: 'hb-throw' + (throwing ? ' on' : ''),
+        title: throwing ? `Thrown (${a.thrown} ft) — click for melee (${a.range} ft)` : `Melee (${a.range} ft) — click to throw (${a.thrown} ft)`,
+        onclick: () => toggleThrow(v, a),
+      }, throwing ? '🎯 throw' : '⚔ melee')));
   });
   hotbar.append(acts);
 

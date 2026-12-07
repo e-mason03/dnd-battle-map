@@ -965,3 +965,79 @@ test('built-in maps: Basilisk Oasis (desert) and Wyvern\'s Perch (badlands) are 
   assert.equal(perch.map.cells[wyvern.row][wyvern.col].elevation, 3, 'the wyvern sits atop the mesa');
   assert.ok(perch.map.cells.flat().some(c => c.feature === 'ravine'), 'a ravine');
 });
+
+test('gold: add, spend (never below 0) and give, by the DM or the character\'s player', () => {
+  const s = withParty();
+  applyOp(s, op({ type: 'party.upsertChar', char: { id: 'c2', name: 'Bram', player: 'Sam', hp: 10, maxHp: 10, conditions: [], gold: 5 } }));
+  const aria = s.party.chars.c1;
+  const add = op({ type: 'party.gold', owner: 'c1', amount: 50, note: 'goblin loot' }, 'Pat');
+  assert.equal(canApply(add, PLAYER, s), true);
+  assert.equal(canApply(op({ type: 'party.gold', owner: 'c2', amount: 50 }, 'Pat'), PLAYER, s), 'Not your character');
+  assert.equal(canApply(op({ type: 'party.gold', owner: 'party', amount: 5 }, 'Pat'), PLAYER, s), true, 'the party purse is open to all');
+  assert.equal(canApply(op({ type: 'party.gold', owner: 'c2', amount: 9 }), DM, s), true);
+  applyOp(s, add);
+  assert.equal(aria.gold, 50);
+  assert.equal(s.log.at(-1).text, 'Aria gains 50 gp (goblin loot). Now 50 gp.');
+  applyOp(s, op({ type: 'party.gold', owner: 'c1', amount: -80 }, 'Pat'));
+  assert.equal(aria.gold, 0, 'cannot spend below zero');
+  applyOp(s, op({ type: 'party.gold', owner: 'c2', amount: 20 }));
+  applyOp(s, op({ type: 'party.gold', owner: 'c2', amount: 100, to: 'c1' }, 'Sam'));
+  assert.deepEqual([aria.gold, s.party.chars.c2.gold], [25, 0], 'gives only what Bram has');
+  assert.equal(s.log.at(-1).text, 'Bram gives 25 gp to Aria.');
+  applyOp(s, op({ type: 'party.gold', owner: 'c1', amount: 10, to: 'party' }, 'Pat'));
+  assert.equal(s.party.gold, 10);
+
+  // A D&D Beyond re-sync keeps the table's count once gold changed here
+  const { inventory, ...sheet } = aria;
+  applyOp(s, op({ type: 'party.upsertChar', char: { ...sheet, gold: 999, goldTracked: undefined }, keepLive: true }));
+  assert.equal(s.party.chars.c1.gold, 15);
+  applyOp(s, op({ type: 'party.upsertChar', char: { id: 'c3', name: 'Cy', hp: 5, maxHp: 5, gold: 7 } }));
+  applyOp(s, op({ type: 'party.upsertChar', char: { id: 'c3', name: 'Cy', hp: 5, maxHp: 5, gold: 12 }, keepLive: true }));
+  assert.equal(s.party.chars.c3.gold, 12, 'untouched gold follows the sheet');
+});
+
+test('thrown weapons: a melee action that can also be thrown', async () => {
+  const { withThrown, asThrown, thrownRange } = await import('../public/js/core/actions.js');
+  const jav = parseActionLine('Javelin | melee | 6 | 2d6+4 piercing | 5 | | thrown:30');
+  assert.equal(jav.thrown, 30);
+  assert.equal(actionToLine(jav), 'Javelin | melee | 6 | 2d6+4 piercing | 5 | | thrown:30');
+  const t = asThrown(jav);
+  assert.deepEqual([t.kind, t.range, t.name, t.damage, t.bonus], ['ranged', 30, 'Javelin (thrown)', '2d6+4', 6]);
+  assert.equal(parseActionLine('Dagger | melee | 4 | 1d4+2 piercing | 5 | | thrown').thrown, 20, 'bare flag uses the weapon\'s range');
+  assert.equal(withThrown({ name: 'Handaxe', kind: 'melee' }).thrown, 20, 'known thrown weapons need no flag');
+  assert.equal(withThrown({ name: 'Longsword', kind: 'melee' }).thrown, undefined);
+  assert.equal(withThrown({ name: 'Javelin', kind: 'ranged' }).thrown, undefined);
+  assert.equal(thrownRange('+1 Javelins'), 30);
+  const ogre = parseActionText(MONSTER_TOKENS.find(m => m.label === 'Ogre').actions).find(a => a.name === 'Javelin');
+  assert.deepEqual([ogre.kind, ogre.range, ogre.thrown], ['melee', 5, 30]);
+
+  const raw = structuredClone(DDB);
+  raw.data.inventory.push({ equipped: true, definition: { id: 4, name: 'Javelin', attackType: 1, damage: { diceString: '1d6' }, damageType: 'Piercing', range: 30, longRange: 120, properties: [{ name: 'Thrown' }] } });
+  const ch = parseDdbCharacter(raw);
+  assert.equal(ch.actions.find(a => a.name === 'Javelin').thrown, 30);
+  assert.equal(ch.actions.find(a => a.name === 'Mace').thrown, undefined);
+});
+
+test('checks: ability checks, saves and skills add the sheet\'s bonuses', async () => {
+  const { skillBonus, abilityCheckBonus, saveBonus, parseSkillProfs, skillProfsToText } = await import('../public/js/core/checks.js');
+  const ch = { level: 5, profBonus: 3, abilities: { str: 8, dex: 16, con: 12, int: 10, wis: 14, cha: 10 }, saves: { dex: 6 },
+    skillProfs: { stealth: 2, perception: 1 } };
+  assert.equal(skillBonus(ch, 'stealth'), 3 + 6, 'expertise doubles proficiency');
+  assert.equal(skillBonus(ch, 'perception'), 2 + 3);
+  assert.equal(skillBonus(ch, 'athletics'), -1);
+  assert.equal(abilityCheckBonus(ch, 'dex'), 3);
+  assert.equal(saveBonus(ch, 'dex'), 6);
+  assert.equal(saveBonus(ch, 'str'), -1, 'falls back to the modifier');
+  assert.equal(skillBonus({ ...ch, jack: true }, 'athletics'), -1 + 1, 'Jack of All Trades adds half proficiency');
+  assert.deepEqual(parseSkillProfs('Perception, Stealth (expertise), sleight of hand*, nonsense'), { perception: 1, stealth: 2, 'sleight-of-hand': 2 });
+  assert.equal(skillProfsToText({ perception: 1, stealth: 2 }), 'Perception, Stealth (expertise)');
+
+  const raw = structuredClone(DDB);
+  raw.data.modifiers.class.push({ type: 'expertise', subType: 'stealth' }, { type: 'half-proficiency', subType: 'ability-checks' });
+  const th = parseDdbCharacter(raw);
+  assert.deepEqual(th.skillProfs, { perception: 1, stealth: 2 });
+  assert.equal(th.jack, true);
+  assert.equal(skillBonus(th, 'perception'), 3 + 2, 'Thalia: WIS 16, proficient');
+  assert.equal(skillBonus(th, 'stealth'), 2 + 4);
+  assert.equal(skillBonus(th, 'arcana'), 0 + 1);
+});

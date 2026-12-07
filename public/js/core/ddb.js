@@ -11,6 +11,8 @@
 import { abilityMod, uid, ABILITIES } from './util.js';
 import { unarmedStrike } from './actions.js';
 import { hitDiceFor, hitDieOf } from './classes.js';
+import { SKILLS } from './checks.js';
+import { thrownRange } from './actions.js';
 
 const STAT_NAMES = ['strength', 'dexterity', 'constitution', 'intelligence', 'wisdom', 'charisma'];
 const STAT_BY_ID = { 1: 'str', 2: 'dex', 3: 'con', 4: 'int', 5: 'wis', 6: 'cha' };
@@ -116,6 +118,17 @@ export function parseDdbCharacter(raw) {
   const initBonus = mod('dex') + sumBonus('initiative');
   const darkvision = mods.filter(m => m.type === 'set-base' && m.subType === 'darkvision').reduce((best, m) => Math.max(best, m.value || 0), 0);
 
+  // ---- Skills ----
+  const skillProfs = {}, skillBonus = {};
+  for (const key of Object.keys(SKILLS)) {
+    if (has('expertise', key)) skillProfs[key] = 2;
+    else if (has('proficiency', key)) skillProfs[key] = 1;
+    const b = sumBonus(key);
+    if (b) skillBonus[key] = b;
+  }
+  const jack = has('half-proficiency', 'ability-checks');
+  const checkBonus = sumBonus('ability-checks');
+
   // ---- Spellcasting ----
   const casterInfo = safe(() => spellcasting(d, classes, mods, mod, prof, sumBonus), { slots: [], pact: null, dc: null, attack: null, castMod: 0 });
 
@@ -130,7 +143,7 @@ export function parseDdbCharacter(raw) {
     xp: d.currentXp || 0,
     hp, maxHp, tempHp: d.temporaryHitPoints || 0,
     ac, speed, initBonus, profBonus: prof, passivePerception, darkvision,
-    abilities, saves,
+    abilities, saves, skillProfs, skillBonus, ...(jack && { jack }), ...(checkBonus && { checkBonus }),
     hitDice: hitDiceFor(classes, safe(() => classes.map(c => ({ die: hitDieOf(c.name), used: c.raw.hitDiceUsed || 0 }))
       .reduce((acc, x) => { const e = acc.find(a => a.die === x.die); if (e) e.used += x.used; else acc.push({ ...x }); return acc; }, []), [])),
     slots: casterInfo.slots,
@@ -264,8 +277,10 @@ function weaponAttacks(d, mods, abilities, prof) {
     const m = ranged ? dex : props.includes('finesse') ? Math.max(str, dex) : str;
     const magic = (def.grantedModifiers || []).filter(g => g.type === 'bonus' && g.subType === 'magic').reduce((s, g) => s + (g.value || 0), 0);
     const total = m + magic;
+    // Thrown melee weapons (javelin, handaxe, dagger…) can also be thrown: see the hotbar toggle
+    const thrown = !ranged && props.includes('thrown') ? (def.range > 5 ? def.range : thrownRange(def.name) || 20) : 0;
     out.push({
-      id: uid(6), name: def.name, kind: ranged ? 'ranged' : 'melee',
+      id: uid(6), name: def.name, kind: ranged ? 'ranged' : 'melee', ...(thrown && { thrown }),
       bonus: m + prof + magic,
       damage: def.damage.diceString + (total ? (total > 0 ? '+' : '') + total : ''),
       dmgType: String(def.damageType || '').toLowerCase(),
@@ -370,7 +385,7 @@ export function blankCharacter(name = 'New Hero') {
   return {
     id: 'pc-' + uid(8), name, avatar: null, race: '', classes: [{ name: 'Fighter', subclass: '', level: 1 }], level: 1, xp: 0,
     hp: 10, maxHp: 10, tempHp: 0, ac: 10, speed: 30, initBonus: 0, profBonus: 2, passivePerception: 10,
-    abilities, saves: { str: 0, dex: 0, con: 0, int: 0, wis: 0, cha: 0 },
+    abilities, saves: { str: 0, dex: 0, con: 0, int: 0, wis: 0, cha: 0 }, skillProfs: {},
     slots: [], pact: null, spellDc: null, spellAttack: null, conditions: [], deathSaves: { success: 0, fail: 0 },
     inspiration: false, gold: 0, color: '#2e6b8a', actions: [unarmedStrike(10, 2)], inventory: [],
   };
