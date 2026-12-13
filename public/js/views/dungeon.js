@@ -10,13 +10,15 @@ import { store, subscribe, onOp, dispatch, isDM, avatarOf } from '../store.js';
 import { tokenView, travelVoters } from '../core/ops.js';
 import {
   DIRS, OPPOSITE, DIR_NAME, STEP, LOCATION_KINDS, DUNGEON_AMBIENT, TORCH_MINUTES,
-  exitCell, wallLength, defaultSize, locMap, partyIds, partyPos, dungeonVision, torchOf, torchesCarried, fmtDungeonTime, travelNeedsVote,
+  exitCell, wallLength, defaultSize, locMap, partyIds, partyPos, dungeonVision, torchOf, torchesCarried, fmtDungeonTime, travelNeedsVote, TRAP_STATES,
 } from '../core/dungeon.js';
+import { ABILITY_NAMES, saveBonus } from '../core/checks.js';
+import { rollD20 } from '../core/dice.js';
 import { seenLevel } from '../core/vision.js';
 import { parseActionText } from '../core/actions.js';
 import { TERRAINS, FEATURES, MONSTER_TOKENS, PLAYER_TOKENS } from '../constants.js';
 import { uid, escapeHtml } from '../core/util.js';
-import { h, $, toast, openModal, confirmDialog, field } from '../ui/dom.js';
+import { h, $, toast, openModal, confirmDialog, promptDialog, field } from '../ui/dom.js';
 import { drawScene, colLabel } from './battleRender.js';
 import { reachable, buildPath, cellKey } from './pathing.js';
 import { logLine, openCustomMonster } from './battlePanels.js';
@@ -34,6 +36,7 @@ const ui = {
   drag: null,
   tool: { mode: 'select' },         // select | paint { cat, value } | place { monster }
   placeHidden: false,
+  trap: { name: 'Trap', save: 'dex', dc: 13 },   // the next hidden trap to place
   viewLoc: null,                    // DM: a location other than the party's, being looked at / built
   preview: false,                   // DM: see it as the players do
   mapOpen: false, mapZoom: 5,
@@ -41,7 +44,7 @@ const ui = {
   panel: null,
 };
 
-let canvas, ctx, wrap, tip, hint, hud, info, voteEl, mapEl, mapCanvas, mapCtx, torchMenu, emptyEl, sideEl;
+let canvas, ctx, wrap, tip, hint, hud, info, voteEl, trapEl, mapEl, mapCanvas, mapCtx, torchMenu, emptyEl, sideEl;
 let dirty = true;
 let rev = 0;                        // bumps on every dungeon change (ground cache key)
 let centeredOn = null;              // location the camera was last fitted to
@@ -61,12 +64,13 @@ export function mountDungeon(root) {
   hud = h('div', { class: 'dungeon-hud' });
   info = h('div', { class: 'dungeon-info' });
   voteEl = h('div', { class: 'vote-card dungeon-vote', hidden: true });
+  trapEl = h('div', { class: 'trap-card', hidden: true });
   mapCanvas = h('canvas', { width: MAP_SIZE, height: MAP_SIZE });
   mapCtx = mapCanvas.getContext('2d');
   mapEl = h('div', { class: 'dmap', hidden: true }, mapCanvas);
   torchMenu = h('div', { class: 'torch-menu', hidden: true });
   emptyEl = h('div', { class: 'dungeon-empty', hidden: true });
-  wrap = h('div', { class: 'battle-stage dungeon-stage' }, canvas, hud, info, voteEl, mapEl, torchMenu, emptyEl, tip, hint);
+  wrap = h('div', { class: 'battle-stage dungeon-stage' }, canvas, hud, info, voteEl, trapEl, mapEl, torchMenu, emptyEl, tip, hint);
   sideEl = h('aside', { class: 'side-panel' });
   root.append(h('div', { class: 'battle-layout' }, wrap, sideEl));
 
@@ -85,6 +89,7 @@ export function mountDungeon(root) {
       fitIfMoved();
       renderHud();
       noticeVote();
+      noticeTrap();
       dirty = true;
     }
     if (changed.has('*') || changed.has('dungeon') || changed.has('party') || changed.has('log') || changed.has('meta')) buildSide();
@@ -249,6 +254,7 @@ function draw() {
     ctx.lineWidth = 2;
     ctx.strokeRect(ui.hover.c * ui.cam.s + ui.cam.x + 1, ui.hover.r * ui.cam.s + ui.cam.y + 1, ui.cam.s - 2, ui.cam.s - 2);
   }
+  drawTraps(loc);
   drawArrows(loc);
   drawMinimap();
 }
@@ -256,7 +262,7 @@ function draw() {
 function addPathPreview(loc, ov) {
   const sel = selectedToken(loc);
   const hv = ui.hover;
-  if (!sel?.charId || !isCurrent(loc) || !controls(sel.charId) || ui.tool.mode !== 'select' || !hv || hv.arrow || ui.drag?.kind === 'pan') return;
+  if (!sel?.charId || dungeon().pending || !isCurrent(loc) || !controls(sel.charId) || ui.tool.mode !== 'select' || !hv || hv.arrow || ui.drag?.kind === 'pan') return;
   if (!inLoc(loc, hv.c, hv.r) || (hv.c === sel.col && hv.r === sel.row)) return;
   const rc = reachFor(loc, sel);
   const cost = rc.dist.get(cellKey(hv.c, hv.r));
@@ -290,6 +296,30 @@ function arrowHit(loc, mx, my) {
     if (Math.hypot(mx - a.x, my - a.y) <= Math.max(16, ui.cam.s * 0.55)) return dir;
   }
   return null;
+}
+
+// Traps: the DM sees every one (armed ones dashed red); players only those
+// found or sprung, which their copy carries
+function drawTraps(loc) {
+  const s = ui.cam.s;
+  for (const t of Object.values(dungeon().traps || {})) {
+    if (t.loc !== loc.id || (t.state === 'armed' && asPlayer())) continue;
+    const x = t.col * s + ui.cam.x, y = t.row * s + ui.cam.y;
+    const armed = t.state === 'armed';
+    ctx.save();
+    ctx.strokeStyle = armed ? 'rgba(255,60,60,0.9)' : 'rgba(255,170,40,0.9)';
+    ctx.lineWidth = 2;
+    if (armed) ctx.setLineDash([5, 4]);
+    ctx.strokeRect(x + 3, y + 3, s - 6, s - 6);
+    ctx.setLineDash([]);
+    ctx.globalAlpha = armed ? 0.9 : 0.75;
+    ctx.fillStyle = '#fff';
+    ctx.font = `${Math.round(s * 0.45)}px sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(t.state === 'sprung' ? '💥' : '⚠️', x + s / 2, y + s / 2);
+    ctx.restore();
+  }
 }
 
 function drawArrows(loc) {
@@ -460,6 +490,7 @@ function renderHud() {
   }
   info.hidden = !loc;
   renderVote();
+  renderTrap();
   renderEmpty();
 }
 
@@ -528,6 +559,7 @@ function send(op) {
 }
 
 async function travel(dir) {
+  if (frozen()) return;
   const loc = currentLoc();
   if (!loc) { send({ type: 'dungeon.travel' }); return; }
   const ex = loc.exits[dir];
@@ -566,6 +598,126 @@ function renderVote() {
       isDM() || v.by === me ? h('button', { class: 'btn small', onclick: () => voteOp({ cancel: true }) }, isDM() ? 'Cancel vote' : 'Withdraw') : null,
     ].filter(Boolean)),
   ]);
+}
+
+// ---------------- Traps ----------------
+
+// The party can't move while a trap's save is pending
+function frozen() {
+  const p = dungeon().pending;
+  if (!p) return false;
+  toast(`The party is frozen until ${store.state.party.chars[p.charId]?.name || 'someone'} rolls the save`, true);
+  return true;
+}
+
+// The pop-up while the party is frozen: the character on the trap rolls;
+// the DM sees the DC and can roll for them or decide it outright
+function renderTrap() {
+  const d = dungeon();
+  const p = d.pending;
+  trapEl.innerHTML = '';
+  trapEl.hidden = !p;
+  if (!p) return;
+  const ch = store.state.party.chars[p.charId];
+  const trap = d.traps?.[p.trap];
+  const name = ch?.name || 'Someone';
+  const ability = ABILITY_NAMES[p.save] || 'Dexterity';
+  const bonus = ch ? saveBonus(ch, p.save) : 0;
+  const roll = () => {
+    const r = rollD20();
+    send({ type: 'dungeon.trapSave', d20: r.value });
+  };
+  const mine = controls(p.charId) && !isDM();
+  trapEl.append(...[
+    h('div', { class: 'trap-title' }, '⚠️ Something clicks underfoot…'),
+    h('p', {}, mine ? `${name}, make a ${ability} saving throw!` : `${name} must make a ${ability} saving throw.`),
+    isDM() && trap ? h('small', { class: 'muted' }, `${trap.name} · DC ${trap.dc} · ${name}'s bonus ${bonus >= 0 ? '+' : ''}${bonus}`) : null,
+    !mine && !isDM() ? h('small', { class: 'muted' }, 'The party is frozen until they roll.') : null,
+    h('div', { class: 'row' }, ...[
+      mine ? h('button', { class: 'btn primary', onclick: roll }, `🎲 Roll ${ability} save (${bonus >= 0 ? '+' : ''}${bonus})`) : null,
+      isDM() ? h('button', { class: 'btn small', onclick: roll, title: `Roll d20${bonus >= 0 ? '+' : ''}${bonus} for ${name}` }, `🎲 Roll for ${name}`) : null,
+      isDM() ? h('button', { class: 'btn small good', onclick: () => send({ type: 'dungeon.trapSave', result: 'pass' }) }, 'Passes') : null,
+      isDM() ? h('button', { class: 'btn small danger', onclick: () => send({ type: 'dungeon.trapSave', result: 'fail' }) }, 'Fails') : null,
+    ].filter(Boolean)),
+  ].filter(Boolean));
+}
+
+let lastNoticeId;   // undefined until the first sync, so loading the page stays quiet
+function noticeTrap() {
+  const n = dungeon().notice;
+  if (n && n.id !== lastNoticeId && lastNoticeId !== undefined) toast(`${n.pass ? '⚠️' : '💥'} ${n.text}`, !n.pass);
+  lastNoticeId = n?.id ?? null;
+}
+
+function placeTrap(loc, c, r) {
+  const t = ui.trap;
+  dispatch({ type: 'dungeon.addTrap', trap: { id: 'trap-' + uid(8), loc: loc.id, col: c, row: r, name: t.name || 'Trap', save: t.save, dc: t.dc } });
+}
+
+function trapSection(loc) {
+  const d = dungeon();
+  const t = ui.tool;
+  const tr = ui.trap;
+  const traps = Object.values(d.traps || {}).filter(x => x.loc === loc.id);
+  return [
+    h('div', { class: 'section-title' }, 'Hidden traps'),
+    h('div', { class: 'row' },
+      field('Name', h('input', { type: 'text', value: tr.name, maxlength: 60, oninput: e => { tr.name = e.target.value; } })),
+      field('Save', h('select', { onchange: e => { tr.save = e.target.value; } },
+        Object.entries(ABILITY_NAMES).map(([k, v]) => h('option', { value: k, selected: tr.save === k }, v.slice(0, 3).toUpperCase())))),
+      field('DC', h('input', { type: 'number', value: tr.dc, min: 1, max: 30, style: { width: '64px' }, oninput: e => { tr.dc = +e.target.value || 10; } }))),
+    h('button', { class: 'btn wide' + (t.mode === 'trap' ? ' active' : ''), onclick: () => setTool(t.mode === 'trap' ? { mode: 'select' } : { mode: 'trap' }) },
+      t.mode === 'trap' ? 'Click a square… (Esc to stop)' : '⚠️ Place a hidden trap'),
+    traps.length ? h('div', { class: 'list' }, traps.map(x => h('div', { class: 'roster-row compact' },
+      h('span', { class: 'grow' }, x.name, ' ', h('small', {}, `${colLabel(x.col)}${x.row + 1} · ${x.save.toUpperCase()} DC ${x.dc} · ${TRAP_STATES[x.state]}`)),
+      x.state !== 'armed' ? h('button', { class: 'icon-btn', title: 'Re-arm (hidden again)', onclick: () => dispatch({ type: 'dungeon.updateTrap', id: x.id, patch: { state: 'armed' } }) }, '↺') : null,
+      h('button', { class: 'icon-btn', title: 'Remove', onclick: () => dispatch({ type: 'dungeon.removeTrap', id: x.id }) }, '✕')))) : null,
+    h('p', { class: 'hint' }, 'Players never see a trap until it is found. A character who steps on one freezes the party until they roll the save: pass and they spot it and step back; fail and it goes off.'),
+  ];
+}
+
+// ---------------- Saved dungeons ----------------
+
+function savedSection() {
+  const d = dungeon();
+  const saves = store.state.dungeons || {};
+  const names = Object.keys(saves).sort((a, b) => a.localeCompare(b));
+  return [
+    h('div', { class: 'section-title' }, 'Saved dungeons'),
+    h('button', { class: 'btn wide', disabled: !Object.keys(d.locations).length, onclick: saveDungeon }, '💾 Save this dungeon'),
+    ...names.map(n => h('div', { class: 'list-row' },
+      h('div', { class: 'grow' }, h('div', {}, n),
+        h('small', { class: 'muted' }, `${Object.keys(saves[n].locations).length} locations · ${Object.keys(saves[n].tokens || {}).length} monsters · ${Object.keys(saves[n].traps || {}).length} traps`)),
+      h('button', { class: 'btn small', onclick: () => loadSaved(n) }, 'Load'),
+      h('button', { class: 'icon-btn', title: 'Delete', onclick: async () => {
+        if (await confirmDialog(`Delete the saved dungeon "${n}"?`, 'Delete', true)) dispatch({ type: 'dungeon.deleteSave', name: n });
+      } }, '✕'))),
+    h('p', { class: 'hint' }, 'Saves the layout, monsters and traps. Loading one starts it fresh: unexplored, traps armed, the party at the way in.'),
+  ];
+}
+
+async function saveDungeon() {
+  const saves = store.state.dungeons || {};
+  const name = (await promptDialog('Save dungeon', 'Name', `Dungeon ${Object.keys(saves).length + 1}`))?.trim();
+  if (!name) return;
+  if (saves[name] && !(await confirmDialog(`Replace the saved dungeon "${name}"?`, 'Replace', true))) return;
+  dispatch({ type: 'dungeon.save', name });
+  toast(`Saved "${name}"`);
+}
+
+async function loadSaved(name) {
+  if (Object.keys(dungeon().locations).length
+    && !(await confirmDialog(`Load "${name}"? The current dungeon, its monsters and what the party has explored are replaced, and the clock restarts.`, 'Load', true))) return;
+  dispatch({ type: 'dungeon.loadSave', name });
+  ui.viewLoc = null;
+  afterViewChange();
+  toast(`${name} loaded: the party is at the entrance`);
+}
+
+async function forgetDungeon() {
+  if (!(await confirmDialog('Forget the whole dungeon? Every location goes dark and back to unexplored, and the players\' dungeon map is wiped. What the party can see right now stays visible.', 'Forget', true))) return;
+  dispatch({ type: 'dungeon.reveal', all: false });
+  toast('The party has forgotten the dungeon');
 }
 
 let lastVoteId;   // undefined until the first sync, so loading the page stays quiet
@@ -663,6 +815,11 @@ function bindInput() {
       return;
     }
     if (ui.tool.mode === 'paint') { ui.drag = { kind: 'paint' }; paintAt(loc, c, r, false); return; }
+    if (ui.tool.mode === 'trap') {
+      if (inLoc(loc, c, r)) placeTrap(loc, c, r);
+      if (!e.shiftKey) setTool({ mode: 'select' });
+      return;
+    }
     if (ui.tool.mode === 'place') {
       if (inLoc(loc, c, r)) placeMonster(loc, ui.tool, c, r);
       if (!e.shiftKey) setTool({ mode: 'select' });
@@ -770,6 +927,7 @@ function bindInput() {
 }
 
 function moveTo(loc, sel, c, r) {
+  if (frozen()) return;
   const occ = tokenAt(loc, c, r);
   if (occ && occ.id !== sel.id && !(occ.conditions || []).includes('dead')) return;
   const rc = reachFor(loc, sel);
@@ -805,6 +963,7 @@ function updateTip(loc, x, y) {
 function setTool(tool) {
   ui.tool = tool;
   setHint(tool.mode === 'paint' ? 'Drag to paint · right-drag to erase · Esc to stop'
+    : tool.mode === 'trap' ? 'Click a square to hide a trap there · shift-click for several · Esc to stop'
     : tool.mode === 'place' ? 'Click to place · shift-click for several · Esc to stop' : '');
   wrap.classList.toggle('painting', tool.mode !== 'select');
   buildSide();
@@ -943,7 +1102,9 @@ function buildPanel() {
   }
   if (!list.childNodes.length) list.append(h('p', { class: 'hint' }, 'Start with a room that has a way in from outside, then add exits to grow the dungeon.'));
   out.push(list);
-  const presets = [h('div', { class: 'section-title' }, 'Built-in dungeons'),
+  const presets = [...savedSection(),
+    Object.keys(d.locations).length ? h('button', { class: 'btn wide danger', onclick: forgetDungeon, title: 'Every location back to unexplored, for everyone' }, '🌑 Forget the whole dungeon') : null,
+    h('div', { class: 'section-title' }, 'Built-in dungeons'),
     ...PRESET_DUNGEONS.map(p => h('div', { class: 'list-row' },
       h('div', { class: 'grow' }, h('div', {}, p.name), h('small', { class: 'muted' }, p.description)),
       h('button', { class: 'btn small', onclick: () => loadPreset(p) }, 'Load')))];
@@ -993,7 +1154,8 @@ function buildPanel() {
       h('span', { class: 'grow', onclick: () => { ui.selected = m.id; dirty = true; buildSide(); } }, m.name, ' ', h('small', {}, `${colLabel(m.col)}${m.row + 1}${m.hidden ? ' · hidden' : ''}`)),
       h('button', { class: 'icon-btn', title: m.hidden ? 'Show to players' : 'Hide from players', onclick: () => dispatch({ type: 'dungeon.updateToken', id: m.id, patch: { hidden: !m.hidden } }) }, m.hidden ? '🙈' : '👁'),
       h('button', { class: 'icon-btn', title: 'Remove', onclick: () => dispatch({ type: 'dungeon.removeToken', id: m.id }) }, '✕')))) : null,
-    h('p', { class: 'hint' }, 'Players see monsters only while the party can see their square. Drag to move them.'));
+    h('p', { class: 'hint' }, 'Players see monsters only while the party can see their square. Drag to move them.'),
+    ...trapSection(loc));
 
   out.push(h('div', { class: 'section-title' }, 'Map'),
     h('div', { class: 'row' },
@@ -1002,7 +1164,7 @@ function buildPanel() {
     h('p', { class: 'hint' }, 'Where it sits on the dungeon map. New locations are placed against the doorway they open from.'),
     h('div', { class: 'row' },
       h('button', { class: 'btn small', onclick: () => dispatch({ type: 'dungeon.reveal', loc: loc.id, all: true }) }, 'Reveal all'),
-      h('button', { class: 'btn small', onclick: () => dispatch({ type: 'dungeon.reveal', loc: loc.id, all: false }) }, 'Forget all'),
+      h('button', { class: 'btn small', title: 'Dark again and unexplored, for everyone', onclick: () => dispatch({ type: 'dungeon.reveal', loc: loc.id, all: false }) }, 'Forget all'),
       h('button', { class: 'btn small danger', disabled: loc.id === d.current, title: loc.id === d.current ? 'The party is here' : '', onclick: () => removeLocation(loc) }, 'Remove')),
     h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: ui.preview, onchange: e => { ui.preview = e.target.checked; view = null; dirty = true; } }), 'Preview as players see it'));
   return [...out, ...presets];

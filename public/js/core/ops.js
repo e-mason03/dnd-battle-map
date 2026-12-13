@@ -14,9 +14,10 @@ import { attacksPerAction, hitDiceFor, hitDiceOf, hitDieHeal, layOnHandsOf } fro
 import {
   emptyDungeon, makeLocation, clampExitPos, exitCell, openWall, closeWall, exitCount, placeBeside, validPath,
   placeParty, partyPos, arrivalCell, revealCurrent, dungeonVision, isTorchItem, torchesCarried,
-  OPPOSITE, DIR_NAME, DIRS, TORCH_MINUTES, TURN_MINUTES, DUNGEON_AMBIENT, LOCATION_KINDS, fmtDungeonTime, travelNeedsVote,
+  OPPOSITE, DIR_NAME, DIRS, TORCH_MINUTES, TURN_MINUTES, DUNGEON_AMBIENT, LOCATION_KINDS, fmtDungeonTime, travelNeedsVote, armedTrapAt,
 } from './dungeon.js';
 import { seenLevel } from './vision.js';
+import { saveBonus, ABILITY_NAMES } from './checks.js';
 
 // ------------------------------------------------------------
 // Initial state
@@ -49,6 +50,7 @@ export function initialState() {
     },
     party: { chars: {}, items: [] },
     dungeon: emptyDungeon(),
+    dungeons: {},     // the DM's saved dungeons, by name
     npcs: {},
     log: [],
     encounters: [],
@@ -306,6 +308,9 @@ const TOUCHES = {
   'dungeon.move': ['dungeon'], 'dungeon.torch': ['dungeon', 'party', 'log'], 'dungeon.advance': ['dungeon', 'log'],
   'dungeon.addToken': ['dungeon'], 'dungeon.updateToken': ['dungeon'], 'dungeon.removeToken': ['dungeon'],
   'dungeon.sync': ['dungeon'], 'dungeon.load': ['dungeon', 'log'],
+  'dungeon.addTrap': ['dungeon'], 'dungeon.updateTrap': ['dungeon'], 'dungeon.removeTrap': ['dungeon'],
+  'dungeon.trapSave': ['dungeon', 'log', 'stats'],
+  'dungeon.save': ['dungeons'], 'dungeon.deleteSave': ['dungeons'], 'dungeon.loadSave': ['dungeon', 'log'],
 };
 
 export const touchedSections = op => TOUCHES[op.type] || [];
@@ -320,7 +325,8 @@ const DM_ONLY = new Set([
   'room.settings', 'encounter.update', 'encounter.remove', 'party.removeChar',
   'dungeon.addLocation', 'dungeon.updateLocation', 'dungeon.removeLocation', 'dungeon.setExit', 'dungeon.paint',
   'dungeon.reveal', 'dungeon.setCurrent', 'dungeon.advance', 'dungeon.addToken', 'dungeon.updateToken',
-  'dungeon.removeToken', 'dungeon.sync', 'dungeon.load',
+  'dungeon.removeToken', 'dungeon.sync', 'dungeon.load', 'dungeon.addTrap', 'dungeon.updateTrap', 'dungeon.removeTrap',
+  'dungeon.save', 'dungeon.deleteSave', 'dungeon.loadSave',
 ]);
 const EDITOR_OPS = new Set(['battle.paint', 'battle.setMap', 'battle.setBg', 'hex.paint', 'hex.setHex']);
 const OPEN_OPS = new Set(['log.add', 'dice.roll', 'adventure.add']);
@@ -390,18 +396,28 @@ export function canApply(op, user, state) {
     // and anyone with a living character can lead the party through an exit
     case 'dungeon.move':
       if (!op.charId) return 'Only the DM can move monsters';
+      if (state.dungeon.pending) return FROZEN;
       return ownsChar(op.charId) || 'Not your character';
+    // The character on the trap rolls their own save; only the DM decides it outright
+    case 'dungeon.trapSave': {
+      const p = state.dungeon.pending;
+      if (!p) return 'There is no trap to save against';
+      if (op.result) return 'Only the DM can decide the save';
+      return ownsChar(p.charId) || 'Only that character\'s player can roll the save';
+    }
     case 'dungeon.torch':
       if (op.free) return 'Only the DM can hand out torches';
       return ownsChar(op.charId) || 'Not your character';
     case 'dungeon.travel': {
       if (!travelVoters(state).includes(user.name)) return 'Only players with a living character can lead the party';
+      if (state.dungeon.pending) return FROZEN;
       if (travelNeedsVote(state.dungeon, op.dir)) return 'The party has to agree on that: put it to a vote';
       return exitFound(state.dungeon, op.dir);
     }
     case 'dungeon.vote': {
       if (op.cancel) return state.dungeon.vote?.by === user.name || 'Only the DM or whoever proposed it can call off the vote';
       if (!travelVoters(state).includes(user.name)) return 'Only players with a living character can vote';
+      if (state.dungeon.pending && op.dir) return FROZEN;
       return op.dir ? exitFound(state.dungeon, op.dir) : true;
     }
     case 'adventure.update':
@@ -1127,6 +1143,7 @@ const REDUCERS = {
     }
     for (const [B, dir, pos] of back) { delete B.exits[dir]; closeWall(B, dir, pos); }
     for (const t of Object.values(d.tokens)) if (t.loc === loc.id) delete d.tokens[t.id];
+    for (const t of Object.values(d.traps || {})) if (t.loc === loc.id) delete d.traps[t.id];
     if (d.lastLoc === loc.id) d.lastLoc = null;
     delete d.locations[loc.id];
   },
@@ -1190,12 +1207,17 @@ const REDUCERS = {
   },
 
   // DM: reveal (op.all) or forget (!op.all) a whole location on the party's map
+  // With no op.loc, every location. Forgetting makes a location unexplored
+  // again: dark on the map, off the players' dungeon map, and heading back
+  // into it needs a vote. What the party can see right now stays seen.
   'dungeon.reveal'(s, op) {
-    const loc = s.dungeon.locations[op.loc];
-    if (!loc) return;
-    loc.seen = (op.all ? '1' : '0').repeat(loc.width * loc.height);
-    if (op.all) loc.visited = true;
-    if (s.dungeon.current === loc.id) revealCurrent(s);
+    const d = s.dungeon;
+    const locs = op.loc ? [d.locations[op.loc]].filter(Boolean) : Object.values(d.locations);
+    for (const loc of locs) {
+      loc.seen = (op.all ? '1' : '0').repeat(loc.width * loc.height);
+      loc.visited = !!op.all;
+    }
+    if (locs.some(l => l.id === d.current)) revealCurrent(s);
   },
 
   // DM: put the party in a location (op.dir: arrive through that exit),
@@ -1272,10 +1294,19 @@ const REDUCERS = {
     const loc = d.locations[d.current];
     if (!loc) return;
     if (op.charId) {
-      if (!s.party.chars[op.charId]) return;
+      if (!s.party.chars[op.charId] || d.pending) return;
       const start = partyPos(s, op.charId);
       if (!start) return;
-      const path = validPath(loc, start, op.path);
+      let path = validPath(loc, start, op.path);
+      // A hidden trap stops the walk where it is, and freezes the party
+      // until the character's save against it is settled
+      const hit = path.findIndex((p, i) => i > 0 && armedTrapAt(d, loc.id, p[0], p[1]));
+      if (hit > 0) {
+        const [c, r] = path[hit];
+        path = path.slice(0, hit + 1);
+        const trap = armedTrapAt(d, loc.id, c, r);
+        d.pending = { id: op.id, trap: trap.id, charId: op.charId, from: [...path[hit - 1]], at: [c, r], save: trap.save };
+      }
       op.path = path;
       d.pos[op.charId] = [...path[path.length - 1]];
       revealCurrent(s);
@@ -1342,11 +1373,86 @@ const REDUCERS = {
   'dungeon.load'(s, op) {
     const src = op.dungeon;
     if (!src?.locations || typeof src.locations !== 'object') return;
-    const d = s.dungeon = { ...emptyDungeon(), locations: src.locations, tokens: src.tokens || {}, torches: s.dungeon.torches };
+    const traps = Object.fromEntries(Object.entries(src.traps || {}).map(([id, t]) => [id, { ...t, state: 'armed' }]));
+    const d = s.dungeon = { ...emptyDungeon(), locations: src.locations, tokens: src.tokens || {}, traps, torches: s.dungeon.torches };
     const start = d.locations[src.start] || Object.values(d.locations)[0];
     if (!start) return;
     enterLocation(s, start, arrivalCell(start, DIRS.find(k => start.exits[k]?.to === null)));
     pushLog(s, op, { kind: 'travel', text: `The party stands at the entrance of ${String(op.name || 'the dungeon').slice(0, 80)}: ${start.name}.` });
+  },
+
+  // DM: save the dungeon as built (locations, monsters, traps) under op.name.
+  // Loading it starts afresh: nothing explored, every trap armed, the party
+  // at the way in.
+  'dungeon.save'(s, op) {
+    const d = s.dungeon;
+    const name = String(op.name || '').trim().slice(0, 60);
+    if (!name || !Object.keys(d.locations).length) return;
+    const start = Object.values(d.locations).find(l => DIRS.some(k => l.exits[k]?.to === null)) || Object.values(d.locations)[0];
+    s.dungeons[name] = JSON.parse(JSON.stringify({ locations: d.locations, tokens: d.tokens, traps: d.traps || {}, start: start.id, saved: op.ts }));
+  },
+  'dungeon.deleteSave'(s, op) { delete s.dungeons[op.name]; },
+  'dungeon.loadSave'(s, op) {
+    const src = s.dungeons[op.name];
+    if (!src) return;
+    const copy = JSON.parse(JSON.stringify(src));
+    for (const loc of Object.values(copy.locations)) { loc.seen = '0'.repeat(loc.width * loc.height); loc.visited = false; }
+    REDUCERS['dungeon.load'](s, { ...op, name: op.name, dungeon: copy });
+  },
+
+  // DM: hidden traps (see TRAP_STATES)
+  'dungeon.addTrap'(s, op) {
+    const t = op.trap;
+    const loc = t && s.dungeon.locations[t.loc];
+    if (!loc || t.col < 0 || t.row < 0 || t.col >= loc.width || t.row >= loc.height) return;
+    (s.dungeon.traps ||= {})[t.id] = {
+      id: t.id, loc: t.loc, col: t.col | 0, row: t.row | 0, name: String(t.name || 'Trap').slice(0, 60),
+      save: ABILITY_NAMES[t.save] ? t.save : 'dex', dc: Math.max(1, Math.min(30, t.dc | 0 || 10)), state: 'armed',
+    };
+  },
+  'dungeon.updateTrap'(s, op) {
+    const t = s.dungeon.traps?.[op.id];
+    if (!t) return;
+    const p = op.patch || {};
+    if ('name' in p) t.name = String(p.name || 'Trap').slice(0, 60);
+    if (ABILITY_NAMES[p.save]) t.save = p.save;
+    if ('dc' in p) t.dc = Math.max(1, Math.min(30, p.dc | 0 || 10));
+    if (p.state in { armed: 1, found: 1, sprung: 1 }) t.state = p.state;
+  },
+  'dungeon.removeTrap'(s, op) {
+    const d = s.dungeon;
+    if (d.pending?.trap === op.id) d.pending = null;
+    delete d.traps?.[op.id];
+  },
+
+  // The save against the trap the party is frozen on: the character's player
+  // rolls (op.d20; the bonus comes from their sheet), or the DM decides
+  // (op.result 'pass' | 'fail'). A pass: they spot it and step back. A fail:
+  // it goes off. Either way the party can move again.
+  'dungeon.trapSave'(s, op) {
+    const d = s.dungeon;
+    const p = d.pending;
+    if (!p) return;
+    const trap = d.traps?.[p.trap];
+    const ch = s.party.chars[p.charId];
+    d.pending = null;
+    if (!trap || !ch) return;
+    let pass, detail;
+    if (op.result) {
+      pass = op.result === 'pass';
+      detail = 'the DM rules';
+    } else {
+      const d20 = Math.max(1, Math.min(20, op.d20 | 0));
+      const total = d20 + saveBonus(ch, trap.save);
+      recordD20(s, op.by, [d20]);
+      pass = total >= trap.dc;
+      detail = `${trap.save.toUpperCase()} save ${total} vs DC ${trap.dc}`;
+    }
+    const text = pass ? `${ch.name} noticed a trap!` : `${ch.name} has triggered a trap. Nice going!`;
+    if (pass) d.pos[p.charId] = [...p.from];
+    trap.state = pass ? 'found' : 'sprung';
+    d.notice = { id: op.id, text, pass, charId: p.charId };
+    pushLog(s, op, { kind: 'trap', text: `${text} (${trap.name}: ${detail})` });
   },
 
   // Room → players: the redacted view of the locations named in op.dungeon
@@ -1408,6 +1514,8 @@ const REDUCERS = {
   },
 };
 
+const FROZEN = 'The party is frozen until the trap is dealt with';
+
 // Players may only go through doorways the party has found
 function exitFound(d, dir) {
   const loc = d.locations[d.current];
@@ -1432,6 +1540,7 @@ function enterLocation(s, loc, start) {
   d.current = loc.id;
   d.lastLoc = loc.id;
   d.vote = null;
+  d.pending = null;
   placeParty(s, loc, start);
   revealCurrent(s);
 }
@@ -1443,6 +1552,7 @@ function leaveDungeon(s, op) {
   d.current = null;
   d.lastLoc = from.id;
   d.vote = null;
+  d.pending = null;
   d.pos = {};
   d.entry = null;
   pushLog(s, op, { kind: 'travel', text: `The party leaves the dungeon through ${from.name}.` });
@@ -1497,7 +1607,13 @@ export function redactDungeon(d, state, only = null) {
       if (t.loc === cur.id && !t.hidden && seenLevel(vis, cur, t) > 0) tokens[t.id] = redactToken(t);
     }
   }
-  return { ...d, locations, tokens, vis: vis ? vis.join('') : '' };
+  // Traps stay secret until found or sprung; the DC of the one being saved against too
+  const traps = {};
+  for (const t of Object.values(d.traps || {})) {
+    const where = d.locations[t.loc];
+    if (t.state !== 'armed' && where && (where.visited || where.seen.includes('1'))) traps[t.id] = { id: t.id, loc: t.loc, col: t.col, row: t.row, name: t.name, state: t.state };
+  }
+  return { ...d, locations, tokens, traps, vis: vis ? vis.join('') : '' };
 }
 
 function describeChar(ch) {
@@ -1577,6 +1693,7 @@ export function redactSection(key, value, state) {
       return { ...value, hexes, caravan: visibleCaravan(value) };
     }
     case 'maps': return {};
+    case 'dungeons': return {};
     case 'dungeon': return redactDungeon(value, state);
     case 'encounters': return value.map(e => ({ ...e, notes: '' }));
     case 'log':
@@ -1674,8 +1791,10 @@ export function playerMessages(op, before, state) {
     // the current location; the rest can change which locations they know.
     case 'dungeon.addLocation': case 'dungeon.removeLocation': case 'dungeon.setExit':
     case 'dungeon.setCurrent': case 'dungeon.travel': case 'dungeon.vote': case 'dungeon.load':
+    case 'dungeon.reveal': case 'dungeon.loadSave': case 'dungeon.trapSave':
       return [section('dungeon'), ...newEntries(op, state)];
-    case 'dungeon.move': case 'dungeon.torch': case 'dungeon.advance': case 'dungeon.paint': case 'dungeon.reveal':
+    case 'dungeon.addTrap': case 'dungeon.updateTrap': case 'dungeon.removeTrap':
+    case 'dungeon.move': case 'dungeon.torch': case 'dungeon.advance': case 'dungeon.paint':
     case 'dungeon.updateLocation': case 'dungeon.addToken': case 'dungeon.updateToken': case 'dungeon.removeToken': {
       const d = state.dungeon;
       const ids = [...new Set([d.current, op.loc])].filter(id => id && d.locations[id]);
@@ -1686,7 +1805,7 @@ export function playerMessages(op, before, state) {
       }
       return [{ type: 'op', op: sync }, ...(op.type === 'dungeon.torch' ? [section('party')] : []), ...newEntries(op, state)];
     }
-    case 'dungeon.sync':
+    case 'dungeon.sync': case 'dungeon.save': case 'dungeon.deleteSave':
       return [];
     default:
       return [opMsg];
@@ -1733,6 +1852,6 @@ function newEntries(op, state) {
 // Ops a player's browser can't resolve itself (it lacks monster numbers, or
 // the parts of the dungeon it hasn't seen): the room sends the player-facing
 // messages back to the sender too.
-export const PLAYER_ROUND_TRIP = new Set(['battle.action', 'hex.vote', 'dungeon.move', 'dungeon.torch', 'dungeon.travel', 'dungeon.vote']);
+export const PLAYER_ROUND_TRIP = new Set(['battle.action', 'hex.vote', 'dungeon.move', 'dungeon.torch', 'dungeon.travel', 'dungeon.vote', 'dungeon.trapSave']);
 
 export { hexKey, parseHexKey };

@@ -31,7 +31,16 @@ export const DUNGEON_AMBIENT = { dark: 'Darkness', dim: 'Dim light', bright: 'Br
 export const MIN_SIZE = 3, MAX_SIZE = 60;
 
 export function emptyDungeon() {
-  return { locations: {}, current: null, lastLoc: null, entry: null, pos: {}, tokens: {}, torches: {}, turn: 0, vote: null };
+  return { locations: {}, current: null, lastLoc: null, entry: null, pos: {}, tokens: {}, torches: {}, turn: 0, vote: null,
+    traps: {}, pending: null, notice: null };
+}
+
+// Hidden traps: { id, loc, col, row, name, save (ability), dc, state }.
+// state: 'armed' (hidden, goes off when a character steps on it), 'found'
+// (spotted: a passed save) or 'sprung' (a failed one). Only armed traps go off.
+export const TRAP_STATES = { armed: 'Armed', found: 'Found', sprung: 'Sprung' };
+export function armedTrapAt(d, locId, c, r) {
+  return Object.values(d.traps || {}).find(t => t.loc === locId && t.col === c && t.row === r && t.state === 'armed') || null;
 }
 
 // Whether going through an exit of the current location needs the party's

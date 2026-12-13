@@ -171,7 +171,21 @@ as the op itself. Remembered cells show the room as last seen, without its creat
 *Build* (DM): new entrance rooms, exits (new room / hallway, an existing location with a free
 opposite wall, or out of the dungeon), doorway positions, walls / terrain / features, light,
 notes, map position, reveal / forget, and monsters (the battle map's whole monster list,
-`MONSTER_TOKENS`, and its ＋ Custom stat-block dialog). *Fight here* copies the current location,
+`MONSTER_TOKENS`, and its ＋ Custom stat-block dialog). *Forget all* (one location) or *Forget the whole dungeon* (`dungeon.reveal`, `all: false`)
+makes locations unexplored again: dark, off the players' dungeon map (they get the whole section),
+and heading back in needs a vote; what the party sees right now stays seen.
+*Hidden traps* (`dungeon.traps`, DM-placed with a name, save ability and DC): players never get an
+armed trap. A party character whose walk crosses one stops on it and the party freezes
+(`dungeon.pending`: no moves or travel, the DM's included) until the save is settled
+(`dungeon.trapSave`): the character's player rolls (d20 + the sheet's save bonus, worked out by the
+reducer), or the DM rolls for them or rules pass / fail. A pass: "<Name> noticed a trap!", the
+character steps back to the square they came from and the trap is *found*. A fail: "<Name> has
+triggered a trap. Nice going!", they stay on it and it is *sprung*. Everyone gets the notice
+(`dungeon.notice`) as a toast; found and sprung traps show to players. Only armed traps go off;
+the DM can re-arm one. *Saved dungeons* (section `dungeons`, DM only, never sent to players):
+the layout, monsters and traps under a name; loading one starts it fresh (unexplored, traps
+armed, the party at the way in, the clock at 0).
+*Fight here* copies the current location,
 the party (lit torches as 20 ft light) and its monsters onto the Battle tab with dynamic lighting.
 *Built-in dungeons* (`maps/dungeons.js`, drawn as text and built by running the dungeon ops):
 The Sunken Crypt, seven locations with traps, lit and magically dark areas, water, and hidden
