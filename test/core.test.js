@@ -1062,3 +1062,185 @@ test('checks: ability checks, saves and skills add the sheet\'s bonuses', async 
   assert.equal(skillBonus(th, 'stealth'), 2 + 4);
   assert.equal(skillBonus(th, 'arcana'), 0 + 1);
 });
+
+// ------------------------------------------------------------
+// Dungeon crawl
+// ------------------------------------------------------------
+
+function dungeonParty() {
+  const s = initialState();
+  applyOp(s, op({ type: 'party.upsertChar', char: { id: 'c1', name: 'Aria', player: 'Pat', hp: 20, maxHp: 20, conditions: [], darkvision: 0, inventory: [{ id: 'i1', name: 'Torch', qty: 2, cat: 'consumable' }] } }));
+  applyOp(s, op({ type: 'party.upsertChar', char: { id: 'c2', name: 'Bram', player: 'Sam', hp: 20, maxHp: 20, conditions: [], darkvision: 60, inventory: [] } }));
+  return s;
+}
+const seenCount = loc => [...loc.seen].filter(x => x === '1').length;
+
+test('dungeon: the first room has an exit out, holds the party, and only darkvision sees in the dark', () => {
+  const s = dungeonParty();
+  applyOp(s, op({ type: 'dungeon.addLocation', loc: { id: 'r1', name: 'Gatehouse', kind: 'room', width: 10, height: 8 } }));
+  const d = s.dungeon;
+  const r1 = d.locations.r1;
+  assert.equal(d.current, 'r1');
+  assert.deepEqual(r1.exits, { s: { pos: 4, to: null } });
+  assert.equal(r1.cells[7][4].elevation, 0, 'the doorway is open');
+  assert.equal(r1.cells[7][3].elevation, 4, 'the rest of the ring is wall');
+  assert.deepEqual(d.pos.c1, [4, 7]);
+  assert.notDeepEqual(d.pos.c1, d.pos.c2, 'party members get their own cells');
+  // Bram's 60 ft darkvision sees the whole 50 × 40 ft room (all but the far
+  // ends of the wall the party stands in)
+  for (let r = 1; r < 7; r++) for (let c = 1; c < 9; c++) assert.equal(r1.seen[r * 10 + c], '1', `cell ${c},${r}`);
+  assert.ok(seenCount(r1) >= 70);
+  // Without Bram's eyes, nobody sees a thing in the dark
+  const t = dungeonParty();
+  t.party.chars.c2.darkvision = 0;
+  applyOp(t, op({ type: 'dungeon.addLocation', loc: { id: 'r1', name: 'Gatehouse', width: 30, height: 8 } }));
+  assert.equal(seenCount(t.dungeon.locations.r1), 0);
+});
+
+test('dungeon: torches come out of the pack, light 20/40 ft and burn out after six turns', () => {
+  const s = dungeonParty();
+  s.party.chars.c2.darkvision = 0;
+  applyOp(s, op({ type: 'dungeon.addLocation', loc: { id: 'r1', name: 'Long Hall', kind: 'hall', width: 30, height: 4 }, outside: 'w' }));
+  const r1 = s.dungeon.locations.r1;
+  applyOp(s, op({ type: 'dungeon.torch', charId: 'c1', lit: true }, 'Pat'));
+  assert.deepEqual(s.dungeon.torches.c1, { lit: true, left: 60 });
+  assert.equal(s.party.chars.c1.inventory[0].qty, 1);
+  // From the west doorway: bright to 20 ft, dim to 40 ft, dark past that
+  const [px] = s.dungeon.pos.c1;
+  const lit = [...Array(30).keys()].filter(c => r1.seen[1 * 30 + c] === '1');
+  assert.ok(Math.max(...lit) - px <= 8 && Math.max(...lit) - px >= 7, 'sight ends about 40 ft away');
+  const before = r1.seen;
+  for (let i = 0; i < 5; i++) applyOp(s, op({ type: 'dungeon.advance', n: 1 }));
+  assert.deepEqual(s.dungeon.torches.c1, { lit: true, left: 10 });
+  applyOp(s, op({ type: 'dungeon.advance', n: 1 }));
+  assert.deepEqual(s.dungeon.torches.c1, { lit: false, left: 0 });
+  assert.equal(s.dungeon.turn, 6);
+  assert.match(s.log.at(-2).text, /Aria's torch burns out/);
+  assert.equal(r1.seen, before, 'the map remembers what the torch showed');
+  // Last torch; then the pack is empty and only the DM can hand one out
+  applyOp(s, op({ type: 'dungeon.torch', charId: 'c1', lit: true }, 'Pat'));
+  assert.equal(s.party.chars.c1.inventory.length, 0);
+  applyOp(s, op({ type: 'dungeon.torch', charId: 'c1', lit: false }, 'Pat'));
+  applyOp(s, op({ type: 'dungeon.advance', n: 6 }));
+  assert.equal(s.dungeon.torches.c1.left, 60, 'a snuffed torch does not burn');
+  applyOp(s, op({ type: 'dungeon.torch', charId: 'c2', lit: true }, 'Sam'));
+  assert.equal(s.dungeon.torches.c2.lit, false, 'no torch in the pack');
+  assert.notEqual(canApply({ type: 'dungeon.torch', charId: 'c2', lit: true, free: true }, { name: 'Sam', role: 'player' }, s), true);
+  applyOp(s, op({ type: 'dungeon.torch', charId: 'c2', lit: true, free: true }));
+  assert.equal(s.dungeon.torches.c2.lit, true);
+});
+
+test('dungeon: linked locations line up, travel moves the party and takes a turn', () => {
+  const s = dungeonParty();
+  applyOp(s, op({ type: 'dungeon.addLocation', loc: { id: 'r1', name: 'Gatehouse', width: 10, height: 8 } }));
+  applyOp(s, op({ type: 'dungeon.addLocation', loc: { id: 'h1', name: 'Corridor', kind: 'hall', width: 4, height: 12 }, from: { loc: 'r1', dir: 'n', pos: 6 } }));
+  const { r1, h1 } = s.dungeon.locations;
+  assert.deepEqual(r1.exits.n, { pos: 6, to: 'h1' });
+  assert.deepEqual(h1.exits.s, { pos: 1, to: 'r1' });
+  // The corridor's south doorway sits directly above the gatehouse's north one
+  assert.equal(h1.gx + 1, r1.gx + 6);
+  assert.equal(h1.gy + h1.height, r1.gy);
+  assert.equal(s.dungeon.current, 'r1', 'adding a location does not move the party');
+
+  applyOp(s, op({ type: 'dungeon.travel', dir: 'n' }, 'Pat'));
+  assert.equal(s.dungeon.current, 'h1');
+  assert.equal(s.dungeon.turn, 1);
+  assert.deepEqual(s.dungeon.pos.c1, [1, 11]);
+  assert.ok(h1.visited);
+  assert.match(s.log.at(-1).text, /heads north into Corridor/);
+  // No exit that way: nothing happens
+  applyOp(s, op({ type: 'dungeon.travel', dir: 'e' }, 'Pat'));
+  assert.equal(s.dungeon.current, 'h1');
+  // Back out the way they came, and out of the dungeon, and back in
+  applyOp(s, op({ type: 'dungeon.travel', dir: 's' }, 'Pat'));
+  applyOp(s, op({ type: 'dungeon.travel', dir: 's' }, 'Pat'));
+  assert.equal(s.dungeon.current, null);
+  assert.match(s.adventure.at(-1).title, /Out of the dungeon/);
+  applyOp(s, op({ type: 'dungeon.travel' }, 'Pat'));
+  assert.equal(s.dungeon.current, 'r1');
+  assert.notEqual(canApply({ type: 'dungeon.travel', dir: 'n' }, { name: 'Lurker', role: 'player' }, s), true, 'needs a character in the party');
+  // A doorway the party hasn't seen can't be used
+  const dark = dungeonParty();
+  dark.party.chars.c2.darkvision = 0;
+  applyOp(dark, op({ type: 'dungeon.addLocation', loc: { id: 'r1', name: 'A', width: 30, height: 5 }, outside: 'w' }));
+  applyOp(dark, op({ type: 'dungeon.addLocation', loc: { id: 'r2', name: 'B', width: 6, height: 6 }, from: { loc: 'r1', dir: 'e' } }));
+  assert.notEqual(canApply({ type: 'dungeon.travel', dir: 'e' }, PLAYER, dark), true);
+  applyOp(dark, op({ type: 'dungeon.reveal', loc: 'r1', all: true }));
+  assert.equal(canApply({ type: 'dungeon.travel', dir: 'e' }, PLAYER, dark), true);
+});
+
+test('dungeon: every location keeps an exit; exits come in pairs', () => {
+  const s = dungeonParty();
+  applyOp(s, op({ type: 'dungeon.addLocation', loc: { id: 'r1', name: 'A', width: 10, height: 8 } }));
+  applyOp(s, op({ type: 'dungeon.addLocation', loc: { id: 'r2', name: 'B', width: 10, height: 8 }, from: { loc: 'r1', dir: 'e', pos: 3 } }));
+  // B's only exit is back to A: closing it (from either side) is refused
+  applyOp(s, op({ type: 'dungeon.setExit', loc: 'r2', dir: 'w', remove: true }));
+  applyOp(s, op({ type: 'dungeon.setExit', loc: 'r1', dir: 'e', remove: true }));
+  assert.ok(s.dungeon.locations.r1.exits.e && s.dungeon.locations.r2.exits.w);
+  // Removing B would leave nobody exitless (A still has the way out) → allowed
+  applyOp(s, op({ type: 'dungeon.addLocation', loc: { id: 'r3', name: 'C', width: 6, height: 6 }, from: { loc: 'r2', dir: 'n' } }));
+  applyOp(s, op({ type: 'dungeon.removeLocation', loc: 'r2' }));
+  assert.ok(s.dungeon.locations.r2, 'C would have no exit left');
+  // Link C straight to A's west wall; now B can go
+  applyOp(s, op({ type: 'dungeon.setExit', loc: 'r1', dir: 'w', to: 'r3', pos: 2 }));
+  assert.deepEqual(s.dungeon.locations.r3.exits.e, { pos: 2, to: 'r1' });
+  applyOp(s, op({ type: 'dungeon.setExit', loc: 'r3', dir: 's', remove: true }));
+  assert.equal(s.dungeon.locations.r2.exits.n, undefined, 'the other side closes too');
+  assert.equal(s.dungeon.locations.r2.cells[0][s.dungeon.locations.r3.exits.e ? 4 : 0].elevation, 4);
+  applyOp(s, op({ type: 'dungeon.removeLocation', loc: 'r2' }));
+  assert.equal(s.dungeon.locations.r2, undefined);
+  assert.equal(s.dungeon.locations.r1.exits.e, undefined);
+  assert.equal(s.dungeon.locations.r1.cells[3][9].elevation, 4, 'its doorway is walled up');
+  // Moving a doorway along the wall
+  applyOp(s, op({ type: 'dungeon.setExit', loc: 'r1', dir: 'w', pos: 99 }));
+  assert.equal(s.dungeon.locations.r1.exits.w.pos, 6, 'never into a corner');
+});
+
+test('dungeon: moves stop at walls; players move only their own characters', () => {
+  const s = dungeonParty();
+  applyOp(s, op({ type: 'dungeon.addLocation', loc: { id: 'r1', name: 'A', width: 10, height: 8 } }));
+  s.dungeon.pos.c1 = [2, 2];
+  applyOp(s, op({ type: 'dungeon.move', charId: 'c1', path: [[2, 2], [2, 1], [2, 0], [2, -1]] }, 'Pat'));
+  assert.deepEqual(s.dungeon.pos.c1, [2, 1]);
+  applyOp(s, op({ type: 'dungeon.move', charId: 'c1', path: [[2, 1], [5, 5]] }, 'Pat'));
+  assert.deepEqual(s.dungeon.pos.c1, [2, 1], 'no teleporting');
+  assert.equal(canApply({ type: 'dungeon.move', charId: 'c1', path: [] }, PLAYER, s), true);
+  assert.notEqual(canApply({ type: 'dungeon.move', charId: 'c2', path: [] }, PLAYER, s), true);
+  assert.notEqual(canApply({ type: 'dungeon.move', tokenId: 'm1', path: [] }, PLAYER, s), true);
+  assert.notEqual(canApply({ type: 'dungeon.addLocation', loc: { id: 'x' } }, PLAYER, s), true);
+});
+
+test('dungeon: players see only what the party has seen, and monsters only while in sight', () => {
+  const s = dungeonParty();
+  s.party.chars.c2.darkvision = 0;
+  applyOp(s, op({ type: 'dungeon.addLocation', loc: { id: 'r1', name: 'Hall', width: 30, height: 5 }, outside: 'w' }));
+  applyOp(s, op({ type: 'dungeon.addLocation', loc: { id: 'r2', name: 'Secret Vault', width: 6, height: 6 }, from: { loc: 'r1', dir: 'e' } }));
+  applyOp(s, op({ type: 'dungeon.updateLocation', loc: 'r1', patch: { notes: 'Trap at the far end' } }));
+  applyOp(s, op({ type: 'dungeon.addToken', token: { id: 'near', loc: 'r1', name: 'Goblin', col: 4, row: 2, hp: 7, maxHp: 7, ac: 15 } }));
+  applyOp(s, op({ type: 'dungeon.addToken', token: { id: 'far', loc: 'r1', name: 'Ogre', col: 26, row: 2, hp: 59, maxHp: 59, ac: 11 } }));
+  applyOp(s, op({ type: 'dungeon.addToken', token: { id: 'sneak', loc: 'r1', name: 'Assassin', col: 3, row: 3, hidden: true } }));
+  applyOp(s, op({ type: 'dungeon.torch', charId: 'c1', lit: true }, 'Pat'));
+
+  const red = redactState(s).dungeon;
+  assert.deepEqual(Object.keys(red.locations), ['r1'], 'the vault is unknown');
+  const r1 = red.locations.r1;
+  assert.equal(r1.notes, undefined);
+  assert.equal(r1.cells[2][27].terrain, 'void', 'unseen cells are blank');
+  assert.equal(r1.cells[2][2].terrain, 'stone');
+  assert.deepEqual(Object.keys(r1.exits), ['w'], 'the east doorway has not been seen');
+  assert.deepEqual(Object.keys(red.tokens), ['near']);
+  assert.equal(red.tokens.near.ac, undefined, 'monster stats stay secret');
+  assert.equal(red.vis.length, 150);
+
+  // A move sends the player a sync (never the op), with the move to animate
+  const msgs = playerMessages(op({ type: 'dungeon.move', charId: 'c1', path: [[0, 2], [1, 2]] }, 'Pat'), {}, s);
+  assert.equal(msgs[0].op.type, 'dungeon.sync');
+  const p = redactState(s);
+  applyOp(p, msgs[0].op);
+  assert.equal(p.dungeon.locations.r1.redacted, true);
+  // Players' copies never reveal cells themselves (they lack the real walls)
+  const local = redactState(s);
+  const seenBefore = local.dungeon.locations.r1.seen;
+  applyOp(local, op({ type: 'dungeon.move', charId: 'c1', path: [local.dungeon.pos.c1, [local.dungeon.pos.c1[0] + 1, 2]] }, 'Pat'));
+  assert.equal(local.dungeon.locations.r1.seen, seenBefore);
+});

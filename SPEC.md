@@ -1,6 +1,6 @@
 # D&D Table — Specification
 
-All-in-one virtual tabletop for a home D&D group: tactical battle map, hexcrawl
+All-in-one virtual tabletop for a home D&D group: tactical battle map, dungeon crawl, hexcrawl
 overland map, party sheets imported from D&D Beyond, a campaign journal and fun stats.
 Runs on Cloudflare Workers + one Durable Object per room.
 
@@ -136,6 +136,34 @@ distance/days tooltip and travel log reflect.
 removes it), placed or moved with the Caravan tool, a hex's "Caravan here" or by dragging it
 in Inspect mode. It does not travel with the party or reveal fog. Players see it only while
 its hex is revealed.
+
+**Dungeon** (`core/dungeon.js`, `views/dungeon.js`, state section `dungeon`) — one room or
+hallway at a time, on a battle-map grid whose outer ring is wall. Each location has one to four
+exits, at most one per wall (north, east, south, west); an exit opens one ring cell and leads to
+another location, or out of the dungeon (`to: null`). Exits come in pairs (A's north exit to B is
+B's south exit to A); the reducer never removes a location's last exit, nor a location whose
+removal would leave a neighbour without one. A red arrow just past each doorway leads the party
+on; players see only doorways they've seen and can only travel through those.
+*Movement*: inside a location each player walks their own character (click it, then a square:
+pathing as on the battle map; walls the player hasn't seen stop the walk in the reducer). The
+whole party goes through a doorway together, which takes one 10-minute exploration turn
+(`dungeon.turn`). The DM can pass turns (+10 min, +1 hour) and move the party anywhere.
+*Light*: locations are dark (or dim / bright, per location). Torches (🔥 button, or `T`) shed
+bright light 20 ft and dim light 20 ft more, burn 60 minutes (six turns) and come out of the
+character's pack (an inventory item named Torch); a torch put out keeps its minutes. The DM can
+hand out a torch when the pack is empty. Darkvision works as on the battle map; Torch / Fire /
+Light features in a location light it too. Cells the party sees are remembered (`loc.seen`).
+*Map* (🗺 button, or `M`): a round map of every remembered cell, laid out where each location sits
+(`gx`, `gy`; a location created off a doorway is placed against it); unexplored is black.
+*What players get* (`redactDungeon`): only locations they've been in or seen into; unseen cells
+blank; no DM notes; monsters only while the party can see their square (hidden ones never);
+and the party's current vision (`vis`), since they can't work it out without the unseen map.
+Dungeon ops reach players as the room's redacted result (`dungeon.sync` or the section), never
+as the op itself. Remembered cells show the room as last seen, without its creatures.
+*Build* (DM): new entrance rooms, exits (new room / hallway, an existing location with a free
+opposite wall, or out of the dungeon), doorway positions, walls / terrain / features, light,
+notes, map position, reveal / forget, and monsters. *Fight here* copies the current location,
+the party (lit torches as 20 ft light) and its monsters onto the Battle tab with dynamic lighting.
 
 **Party** — import from D&D Beyond by character link (fetched through the room; the
 sheet must be Public) or by uploading/pasting the v5 character JSON; re-sync keeps

@@ -113,7 +113,7 @@ function combatLog() {
   const encSel = h('select', { onchange: e => { filters.enc = e.target.value; render(); } },
     h('option', { value: '' }, 'All activity'), encs.map(e => h('option', { value: e.id, selected: filters.enc === e.id }, e.name)));
   const kindSel = h('select', { onchange: e => { filters.kind = e.target.value; render(); } },
-    [['', 'All kinds'], ['attack', 'Attacks'], ['heal', 'Healing'], ['death', 'Deaths'], ['roll', 'Dice rolls'], ['combat', 'Rounds'], ['conc', 'Concentration'], ['note', 'Notes']]
+    [['', 'All kinds'], ['attack', 'Attacks'], ['heal', 'Healing'], ['death', 'Deaths'], ['roll', 'Dice rolls'], ['combat', 'Rounds'], ['conc', 'Concentration'], ['travel', 'Travel'], ['torch', 'Torches'], ['note', 'Notes']]
       .map(([v, l]) => h('option', { value: v, selected: filters.kind === v }, l)));
   const q = h('input', { type: 'search', placeholder: 'Search…', value: filters.q });
   q.addEventListener('input', () => { filters.q = q.value; clearTimeout(q.t); q.t = setTimeout(render, 250); });

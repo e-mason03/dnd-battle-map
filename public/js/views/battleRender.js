@@ -123,7 +123,9 @@ export function drawScene(ctx, W, H, view) {
 
 let visCanvas = null, visFor = null;
 
-// vision: { vis (Uint8Array from computeVision), alpha: [unseen, dim] }
+// vision: { vis (Uint8Array, one level per cell), alpha: shade for each level }
+// The battle map passes computeVision's 0/1/2 with [unseen, dim] (2: clear);
+// the dungeon adds a level for remembered cells.
 function drawVision(ctx, map, cam, vision) {
   const key = vision.vis;
   if (visFor !== key || visCanvas?.alpha !== vision.alpha.join()) {
@@ -132,10 +134,10 @@ function drawVision(ctx, map, cam, vision) {
     visCanvas.height = map.height;
     const g = visCanvas.getContext('2d');
     const img = g.createImageData(map.width, map.height);
-    const [a0, a1] = vision.alpha.map(a => Math.round(a * 255));
+    const alpha = vision.alpha.map(a => Math.round(a * 255));
     for (let i = 0; i < vision.vis.length; i++) {
       img.data[i * 4] = 4; img.data[i * 4 + 1] = 5; img.data[i * 4 + 2] = 14;
-      img.data[i * 4 + 3] = vision.vis[i] === 0 ? a0 : vision.vis[i] === 1 ? a1 : 0;
+      img.data[i * 4 + 3] = alpha[vision.vis[i]] ?? 0;
     }
     g.putImageData(img, 0, 0);
     visCanvas.alpha = vision.alpha.join();

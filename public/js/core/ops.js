@@ -11,6 +11,12 @@ import { hexKey, parseHexKey, hexNeighbors } from './hexmath.js';
 import { travelRoute } from './hexPaths.js';
 import { HEX_TERRAINS } from '../constants.js';
 import { attacksPerAction, hitDiceFor, hitDiceOf, hitDieHeal, layOnHandsOf } from './classes.js';
+import {
+  emptyDungeon, makeLocation, clampExitPos, exitCell, openWall, closeWall, exitCount, placeBeside, validPath,
+  placeParty, partyPos, arrivalCell, revealCurrent, dungeonVision, isTorchItem, torchesCarried,
+  OPPOSITE, DIR_NAME, DIRS, TORCH_MINUTES, TURN_MINUTES, DUNGEON_AMBIENT, LOCATION_KINDS, fmtDungeonTime,
+} from './dungeon.js';
+import { seenLevel } from './vision.js';
 
 // ------------------------------------------------------------
 // Initial state
@@ -42,6 +48,7 @@ export function initialState() {
       hexes: {}, party: null, caravan: null, day: 1,
     },
     party: { chars: {}, items: [] },
+    dungeon: emptyDungeon(),
     npcs: {},
     log: [],
     encounters: [],
@@ -285,7 +292,7 @@ const TOUCHES = {
   'hex.paint': ['hex'], 'hex.setMany': ['hex'], 'hex.setHex': ['hex'], 'hex.config': ['hex'],
   'hex.moveParty': ['hex', 'stats', 'adventure', 'log'], 'hex.moveCaravan': ['hex'], 'hex.vote': ['hex', 'stats', 'adventure'], 'hex.advanceDay': ['hex', 'stats', 'adventure'],
   'party.upsertChar': ['party', 'adventure'], 'party.updateChar': ['party'], 'party.hp': ['party', 'log'],
-  'party.slot': ['party'], 'party.rest': ['party', 'battle', 'log'], 'party.removeChar': ['party', 'battle'],
+  'party.slot': ['party'], 'party.rest': ['party', 'battle', 'log'], 'party.removeChar': ['party', 'battle', 'dungeon'],
   'battle.concentration': ['battle', 'party', 'log', 'stats'], 'battle.setVision': ['map'],
   'party.claim': ['party'], 'party.gold': ['party', 'log'], 'party.item': ['party'], 'party.itemRemove': ['party'], 'party.itemMove': ['party'],
   'npc.upsert': ['npcs', 'adventure'], 'npc.remove': ['npcs'],
@@ -293,6 +300,12 @@ const TOUCHES = {
   'adventure.add': ['adventure', 'stats'], 'adventure.update': ['adventure'], 'adventure.remove': ['adventure', 'stats'],
   'encounter.update': ['encounters'], 'encounter.remove': ['encounters'],
   'room.settings': ['meta'],
+  'dungeon.addLocation': ['dungeon', 'log'], 'dungeon.updateLocation': ['dungeon'], 'dungeon.removeLocation': ['dungeon'],
+  'dungeon.setExit': ['dungeon'], 'dungeon.paint': ['dungeon'], 'dungeon.reveal': ['dungeon'],
+  'dungeon.setCurrent': ['dungeon', 'log', 'adventure'], 'dungeon.travel': ['dungeon', 'log', 'adventure'],
+  'dungeon.move': ['dungeon'], 'dungeon.torch': ['dungeon', 'party', 'log'], 'dungeon.advance': ['dungeon', 'log'],
+  'dungeon.addToken': ['dungeon'], 'dungeon.updateToken': ['dungeon'], 'dungeon.removeToken': ['dungeon'],
+  'dungeon.sync': ['dungeon'],
 };
 
 export const touchedSections = op => TOUCHES[op.type] || [];
@@ -305,6 +318,9 @@ const DM_ONLY = new Set([
   'battle.setTokens', 'battle.setVision', 'battle.combatStart', 'battle.combatEnd', 'battle.combatPrev', 'battle.saveMap', 'battle.loadMap',
   'battle.deleteMap', 'hex.config', 'hex.advanceDay', 'hex.moveParty', 'hex.moveCaravan', 'hex.setMany', 'npc.upsert', 'npc.remove',
   'room.settings', 'encounter.update', 'encounter.remove', 'party.removeChar',
+  'dungeon.addLocation', 'dungeon.updateLocation', 'dungeon.removeLocation', 'dungeon.setExit', 'dungeon.paint',
+  'dungeon.reveal', 'dungeon.setCurrent', 'dungeon.advance', 'dungeon.addToken', 'dungeon.updateToken',
+  'dungeon.removeToken', 'dungeon.sync',
 ]);
 const EDITOR_OPS = new Set(['battle.paint', 'battle.setMap', 'battle.setBg', 'hex.paint', 'hex.setHex']);
 const OPEN_OPS = new Set(['log.add', 'dice.roll', 'adventure.add']);
@@ -370,6 +386,23 @@ export function canApply(op, user, state) {
     // Gold: anyone can use the party purse; a character's purse is its player's
     case 'party.gold':
       return op.owner === 'party' || ownsChar(op.owner) || 'Not your character';
+    // Dungeon: players move their own characters, carry their own torches,
+    // and anyone with a living character can lead the party through an exit
+    case 'dungeon.move':
+      if (!op.charId) return 'Only the DM can move monsters';
+      return ownsChar(op.charId) || 'Not your character';
+    case 'dungeon.torch':
+      if (op.free) return 'Only the DM can hand out torches';
+      return ownsChar(op.charId) || 'Not your character';
+    case 'dungeon.travel': {
+      if (!travelVoters(state).includes(user.name)) return 'Only players with a living character can lead the party';
+      // Only through doorways the party has found
+      const loc = state.dungeon.locations[state.dungeon.current];
+      const ex = loc?.exits[op.dir];
+      if (!loc || !ex) return true;
+      const [c, r] = exitCell(loc, op.dir, ex.pos);
+      return loc.seen[r * loc.width + c] === '1' || 'The party hasn\'t found a way through there';
+    }
     case 'adventure.update':
     case 'adventure.remove': {
       const e = state.adventure.find(x => x.id === op.id);
@@ -1016,9 +1049,272 @@ const REDUCERS = {
 
   'party.removeChar'(s, op) {
     delete s.party.chars[op.id];
+    delete s.dungeon.pos[op.id];
+    delete s.dungeon.torches[op.id];
     for (const t of Object.values(s.battle.tokens)) {
       if (t.charId === op.id) REDUCERS['battle.removeToken'](s, { id: t.id });
     }
+  },
+
+  // ---------------- Dungeon ----------------
+  // A new room or hallway. op.loc: { id, name, kind, width, height, gx?, gy? }.
+  // With op.from { loc, dir, pos } it opens off that exit (both sides get a
+  // doorway and it's laid out next to it); otherwise it starts with an exit
+  // out of the dungeon on its op.outside wall (south by default). The first
+  // location becomes where the party is.
+  'dungeon.addLocation'(s, op) {
+    const d = s.dungeon;
+    const L = op.loc || {};
+    if (!L.id || d.locations[L.id]) return;
+    const loc = makeLocation(L);
+    if (op.from) {
+      const A = d.locations[op.from.loc];
+      const dir = op.from.dir;
+      if (!A || !OPPOSITE[dir] || A.exits[dir]) return;
+      const pa = clampExitPos(A, dir, op.from.pos);
+      const pb = clampExitPos(loc, OPPOSITE[dir], op.toPos);
+      A.exits[dir] = { pos: pa, to: loc.id };
+      loc.exits[OPPOSITE[dir]] = { pos: pb, to: A.id };
+      openWall(A, dir, pa);
+      openWall(loc, OPPOSITE[dir], pb);
+      placeBeside(A, dir, pa, loc, pb);
+    } else {
+      const dir = OPPOSITE[op.outside] ? op.outside : 's';
+      const pos = clampExitPos(loc, dir);
+      loc.exits[dir] = { pos, to: null };
+      openWall(loc, dir, pos);
+      if (L.gx === undefined) {
+        // Beside everything already laid out
+        const all = Object.values(d.locations);
+        loc.gx = all.length ? Math.max(...all.map(x => x.gx + x.width)) + 2 : 0;
+        loc.gy = 0;
+      }
+    }
+    d.locations[loc.id] = loc;
+    if (!d.current && !d.lastLoc) {
+      enterLocation(s, loc, arrivalCell(loc));
+      pushLog(s, op, { kind: 'travel', text: `The party stands in ${loc.name}.` });
+    }
+  },
+
+  'dungeon.updateLocation'(s, op) {
+    const loc = s.dungeon.locations[op.loc];
+    if (!loc) return;
+    const p = op.patch || {};
+    if (typeof p.name === 'string') loc.name = p.name.trim().slice(0, 60) || loc.name;
+    if (LOCATION_KINDS[p.kind]) loc.kind = p.kind;
+    if (DUNGEON_AMBIENT[p.ambient]) loc.ambient = p.ambient;
+    if (typeof p.notes === 'string') loc.notes = p.notes.slice(0, 4000);
+    if (Number.isFinite(p.gx)) loc.gx = p.gx | 0;
+    if (Number.isFinite(p.gy)) loc.gy = p.gy | 0;
+    if (s.dungeon.current === loc.id) revealCurrent(s);
+  },
+
+  // Refused while the party is there, or if a neighbour would be left
+  // without any exit; otherwise its neighbours' doorways are walled up
+  'dungeon.removeLocation'(s, op) {
+    const d = s.dungeon;
+    const loc = d.locations[op.loc];
+    if (!loc || d.current === loc.id) return;
+    const back = [];
+    for (const [dir, ex] of Object.entries(loc.exits)) {
+      const B = ex.to && d.locations[ex.to];
+      const bex = B?.exits[OPPOSITE[dir]];
+      if (!bex || bex.to !== loc.id) continue;
+      if (exitCount(B) <= 1) return;
+      back.push([B, OPPOSITE[dir], bex.pos]);
+    }
+    for (const [B, dir, pos] of back) { delete B.exits[dir]; closeWall(B, dir, pos); }
+    for (const t of Object.values(d.tokens)) if (t.loc === loc.id) delete d.tokens[t.id];
+    if (d.lastLoc === loc.id) d.lastLoc = null;
+    delete d.locations[loc.id];
+  },
+
+  // op: { loc, dir } plus one of
+  //   remove: true          — close the exit (and its other side); never the last one
+  //   pos                   — move an existing doorway along its wall
+  //   to: id | null, pos?   — add an exit to another location (null: out of the dungeon)
+  'dungeon.setExit'(s, op) {
+    const d = s.dungeon;
+    const A = d.locations[op.loc];
+    const dir = op.dir;
+    if (!A || !OPPOSITE[dir]) return;
+    const opp = OPPOSITE[dir];
+    const ex = A.exits[dir];
+    if (op.remove) {
+      if (!ex || exitCount(A) <= 1) return;
+      const B = ex.to && d.locations[ex.to];
+      const bex = B?.exits[opp];
+      if (bex && bex.to === A.id) {
+        if (exitCount(B) <= 1) return;
+        delete B.exits[opp];
+        closeWall(B, opp, bex.pos);
+      }
+      delete A.exits[dir];
+      closeWall(A, dir, ex.pos);
+      return;
+    }
+    if (ex) {
+      if (op.pos === undefined) return;
+      const pos = clampExitPos(A, dir, op.pos);
+      closeWall(A, dir, ex.pos);
+      ex.pos = pos;
+      openWall(A, dir, pos);
+      return;
+    }
+    if (op.to === undefined) return;
+    const pos = clampExitPos(A, dir, op.pos);
+    if (op.to !== null) {
+      const B = d.locations[op.to];
+      if (!B || B.id === A.id || B.exits[opp]) return;
+      const pb = clampExitPos(B, opp, op.toPos);
+      B.exits[opp] = { pos: pb, to: A.id };
+      openWall(B, opp, pb);
+    }
+    A.exits[dir] = { pos, to: op.to };
+    openWall(A, dir, pos);
+  },
+
+  'dungeon.paint'(s, op) {
+    const loc = s.dungeon.locations[op.loc];
+    if (!loc) return;
+    for (const p of op.cells || []) {
+      const cell = loc.cells[p.r]?.[p.c];
+      if (!cell) continue;
+      if ('terrain' in p) cell.terrain = p.terrain;
+      if ('elevation' in p) cell.elevation = p.elevation;
+      if ('feature' in p) cell.feature = p.feature;
+    }
+    if (s.dungeon.current === loc.id) revealCurrent(s);
+  },
+
+  // DM: reveal (op.all) or forget (!op.all) a whole location on the party's map
+  'dungeon.reveal'(s, op) {
+    const loc = s.dungeon.locations[op.loc];
+    if (!loc) return;
+    loc.seen = (op.all ? '1' : '0').repeat(loc.width * loc.height);
+    if (op.all) loc.visited = true;
+    if (s.dungeon.current === loc.id) revealCurrent(s);
+  },
+
+  // DM: put the party in a location (op.dir: arrive through that exit),
+  // or take it out of the dungeon (op.loc null)
+  'dungeon.setCurrent'(s, op) {
+    const d = s.dungeon;
+    if (op.loc === null) { leaveDungeon(s, op); return; }
+    const loc = d.locations[op.loc];
+    if (!loc) return;
+    const wasOut = !d.current;
+    enterLocation(s, loc, arrivalCell(loc, op.dir));
+    pushLog(s, op, { kind: 'travel', text: `The party ${wasOut ? 'enters the dungeon at' : 'is now in'} ${loc.name}.` });
+    if (wasOut) pushAdventure(s, op, { icon: 'boot', title: 'Into the dungeon', text: `The party enters ${loc.name}.` });
+  },
+
+  // The party goes through an exit of where it is: one exploration turn passes.
+  // From outside the dungeon, it goes back in where it last came out.
+  'dungeon.travel'(s, op) {
+    const d = s.dungeon;
+    const A = d.locations[d.current];
+    if (!A) {
+      const back = d.locations[d.lastLoc];
+      const loc = back && DIRS.some(k => back.exits[k]?.to === null) ? back
+        : Object.values(d.locations).find(l => DIRS.some(k => l.exits[k]?.to === null));
+      if (!loc) return;
+      const dir = DIRS.find(k => loc.exits[k]?.to === null);
+      advanceDungeon(s, op, 1);
+      enterLocation(s, loc, arrivalCell(loc, dir));
+      pushLog(s, op, { kind: 'travel', text: `The party enters the dungeon at ${loc.name}.` });
+      pushAdventure(s, op, { icon: 'boot', title: 'Into the dungeon', text: `The party enters ${loc.name}.` });
+      return;
+    }
+    const ex = A.exits[op.dir];
+    if (!ex) return;
+    if (ex.to === null) { leaveDungeon(s, op); return; }
+    const B = d.locations[ex.to];
+    if (!B) return;
+    advanceDungeon(s, op, 1);
+    enterLocation(s, B, arrivalCell(B, OPPOSITE[op.dir]));
+    pushLog(s, op, { kind: 'travel', text: `The party heads ${DIR_NAME[op.dir]} into ${B.name}. (${fmtDungeonTime(d.turn)} in the dungeon)` });
+  },
+
+  // Move a character (op.charId) or, for the DM, a monster (op.tokenId) in the
+  // current location. The path is cut short where it meets a wall, which a
+  // player walking into unexplored darkness can't know about.
+  'dungeon.move'(s, op) {
+    const d = s.dungeon;
+    const loc = d.locations[d.current];
+    if (!loc) return;
+    if (op.charId) {
+      if (!s.party.chars[op.charId]) return;
+      const start = partyPos(s, op.charId);
+      if (!start) return;
+      const path = validPath(loc, start, op.path);
+      op.path = path;
+      d.pos[op.charId] = [...path[path.length - 1]];
+      revealCurrent(s);
+    } else {
+      const t = d.tokens[op.tokenId];
+      if (!t || t.loc !== loc.id) return;
+      const path = validPath(loc, [t.col, t.row], op.path);
+      op.path = path;
+      [t.col, t.row] = path[path.length - 1];
+    }
+  },
+
+  // Light (op.lit) or put out a character's torch. A burnt-out torch is
+  // replaced from the character's pack; the DM may hand one out (op.free).
+  'dungeon.torch'(s, op) {
+    const d = s.dungeon;
+    const ch = s.party.chars[op.charId];
+    if (!ch) return;
+    const t = d.torches[op.charId] ||= { lit: false, left: 0 };
+    if (!op.lit) {
+      if (!t.lit) return;
+      t.lit = false;
+      pushLog(s, op, { kind: 'torch', text: `${ch.name} puts out their torch (${t.left} min left).` });
+    } else {
+      if (t.lit) return;
+      if (t.left > 0) {
+        pushLog(s, op, { kind: 'torch', text: `${ch.name} relights their torch (${t.left} min left).` });
+      } else {
+        const item = (ch.inventory || []).find(it => isTorchItem(it) && it.qty > 0);
+        if (item) {
+          item.qty--;
+          if (item.qty <= 0) ch.inventory.splice(ch.inventory.indexOf(item), 1);
+        } else if (!op.free) return;
+        t.left = TORCH_MINUTES;
+        const n = torchesCarried(ch);
+        pushLog(s, op, { kind: 'torch', text: `${ch.name} lights a torch${item ? ` (${n} left in the pack)` : ''}.` });
+      }
+      t.lit = true;
+    }
+    revealCurrent(s);
+  },
+
+  'dungeon.advance'(s, op) {
+    const n = Math.max(1, Math.min(48, op.n | 0));
+    advanceDungeon(s, op, n);
+    pushLog(s, op, { kind: 'travel', text: `${n * TURN_MINUTES} minutes pass${op.note ? ` (${String(op.note).slice(0, 80)})` : ''}. ${fmtDungeonTime(s.dungeon.turn)} in the dungeon.` });
+    revealCurrent(s);
+  },
+
+  'dungeon.addToken'(s, op) {
+    const t = op.token;
+    if (!t?.id || !s.dungeon.locations[t.loc]) return;
+    s.dungeon.tokens[t.id] = { ...t };
+  },
+  'dungeon.updateToken'(s, op) {
+    const t = s.dungeon.tokens[op.id];
+    if (t) Object.assign(t, op.patch, { id: t.id, loc: t.loc });
+  },
+  'dungeon.removeToken'(s, op) { delete s.dungeon.tokens[op.id]; },
+
+  // Room → players: the redacted view of the locations named in op.dungeon
+  // (others are kept), plus the party's positions, torches and vision
+  'dungeon.sync'(s, op) {
+    const d = op.dungeon;
+    if (!d) return;
+    s.dungeon = { ...d, locations: { ...s.dungeon.locations, ...d.locations } };
   },
 
   // ---------------- NPCs ----------------
@@ -1078,6 +1374,79 @@ export function travelVoters(state) {
     .filter(c => c.player && !(c.conditions || []).includes('dead'))
     .map(c => c.player);
   return [...new Set(names)].sort();
+}
+
+// ---------------- Dungeon helpers ----------------
+
+function enterLocation(s, loc, start) {
+  const d = s.dungeon;
+  d.current = loc.id;
+  d.lastLoc = loc.id;
+  placeParty(s, loc, start);
+  revealCurrent(s);
+}
+
+function leaveDungeon(s, op) {
+  const d = s.dungeon;
+  const from = d.locations[d.current];
+  if (!from) return;
+  d.current = null;
+  d.lastLoc = from.id;
+  d.pos = {};
+  d.entry = null;
+  pushLog(s, op, { kind: 'travel', text: `The party leaves the dungeon through ${from.name}.` });
+  pushAdventure(s, op, { icon: 'boot', title: 'Out of the dungeon', text: `After ${fmtDungeonTime(d.turn)} below, the party climbs out through ${from.name}.` });
+}
+
+// n exploration turns pass: lit torches burn down and gutter out
+function advanceDungeon(s, op, n) {
+  const d = s.dungeon;
+  d.turn += n;
+  for (const [id, t] of Object.entries(d.torches)) {
+    if (!t.lit) continue;
+    t.left = Math.max(0, t.left - n * TURN_MINUTES);
+    if (t.left > 0) continue;
+    t.lit = false;
+    const ch = s.party.chars[id];
+    if (ch) pushLog(s, op, { kind: 'torch', text: `${ch.name}'s torch burns out.` });
+  }
+}
+
+// What players may know of the dungeon: only locations they've been in or
+// seen into; in those, only cells they've seen (the rest is blank) and only
+// doorways they've seen; no DM notes. Monsters only where the party can see
+// them right now. `vis` carries the party's current vision ('0'–'2' per cell)
+// since players can't work it out without the parts of the map they haven't seen.
+// only: location ids to include (all known ones by default)
+const UNSEEN_CELL = { terrain: 'void', elevation: 0, feature: null };
+
+export function redactLocation(loc) {
+  const { notes, ...rest } = loc;
+  const w = loc.width;
+  const cells = loc.cells.map((row, r) => row.map((cell, c) => (loc.seen[r * w + c] === '1' ? cell : UNSEEN_CELL)));
+  const exits = {};
+  for (const [dir, ex] of Object.entries(loc.exits)) {
+    const [c, r] = exitCell(loc, dir, ex.pos);
+    if (loc.seen[r * w + c] === '1') exits[dir] = ex;
+  }
+  return { ...rest, cells, exits, redacted: true };
+}
+
+export function redactDungeon(d, state, only = null) {
+  const cur = d.locations[d.current];
+  const vis = cur ? dungeonVision(state, cur) : null;
+  const locations = {};
+  for (const [id, loc] of Object.entries(d.locations)) {
+    if (only && !only.includes(id)) continue;
+    if (loc.visited || loc.seen.includes('1')) locations[id] = redactLocation(loc);
+  }
+  const tokens = {};
+  if (cur) {
+    for (const t of Object.values(d.tokens)) {
+      if (t.loc === cur.id && !t.hidden && seenLevel(vis, cur, t) > 0) tokens[t.id] = redactToken(t);
+    }
+  }
+  return { ...d, locations, tokens, vis: vis ? vis.join('') : '' };
 }
 
 function describeChar(ch) {
@@ -1157,6 +1526,7 @@ export function redactSection(key, value, state) {
       return { ...value, hexes, caravan: visibleCaravan(value) };
     }
     case 'maps': return {};
+    case 'dungeon': return redactDungeon(value, state);
     case 'encounters': return value.map(e => ({ ...e, notes: '' }));
     case 'log':
     case 'adventure': return redactEntries(value);
@@ -1248,6 +1618,25 @@ export function playerMessages(op, before, state) {
     case 'hex.vote':
       return String(before.party) === String(state.hex.party)
         ? [section('hex')] : [section('hex'), section('adventure'), section('stats')];
+    // Dungeon: players get the room's redacted result, never the op itself
+    // (it may carry cells they haven't seen). Moves and torches change just
+    // the current location; the rest can change which locations they know.
+    case 'dungeon.addLocation': case 'dungeon.removeLocation': case 'dungeon.setExit':
+    case 'dungeon.setCurrent': case 'dungeon.travel':
+      return [section('dungeon'), ...newEntries(op, state)];
+    case 'dungeon.move': case 'dungeon.torch': case 'dungeon.advance': case 'dungeon.paint': case 'dungeon.reveal':
+    case 'dungeon.updateLocation': case 'dungeon.addToken': case 'dungeon.updateToken': case 'dungeon.removeToken': {
+      const d = state.dungeon;
+      const ids = [...new Set([d.current, op.loc])].filter(id => id && d.locations[id]);
+      const sync = { type: 'dungeon.sync', id: op.id, ts: op.ts, by: op.by, dungeon: redactDungeon(d, state, ids) };
+      // Lets other players' screens animate a move they can see
+      if (op.type === 'dungeon.move' && op.path?.length > 1 && (op.charId || sync.dungeon.tokens[op.tokenId])) {
+        sync.move = { id: op.charId ? 'd:' + op.charId : op.tokenId, path: op.path };
+      }
+      return [{ type: 'op', op: sync }, ...(op.type === 'dungeon.torch' ? [section('party')] : []), ...newEntries(op, state)];
+    }
+    case 'dungeon.sync':
+      return [];
     default:
       return [opMsg];
   }
@@ -1283,8 +1672,16 @@ function actionMessages(op, state) {
   ];
 }
 
-// Ops a player's browser can't resolve itself (it lacks monster numbers):
-// the room sends the player-facing messages back to the sender too.
-export const PLAYER_ROUND_TRIP = new Set(['battle.action', 'hex.vote']);
+// Log and journal entries an op added, as players see them
+function newEntries(op, state) {
+  const fromOp = e => e.id.startsWith(op.id + ':');
+  const log = redactEntries(state.log.filter(fromOp)), adventure = redactEntries(state.adventure.filter(fromOp));
+  return log.length || adventure.length ? [{ type: 'patch', log, adventure }] : [];
+}
+
+// Ops a player's browser can't resolve itself (it lacks monster numbers, or
+// the parts of the dungeon it hasn't seen): the room sends the player-facing
+// messages back to the sender too.
+export const PLAYER_ROUND_TRIP = new Set(['battle.action', 'hex.vote', 'dungeon.move', 'dungeon.torch', 'dungeon.travel']);
 
 export { hexKey, parseHexKey };
