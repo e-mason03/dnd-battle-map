@@ -111,6 +111,7 @@ function buildTab() {
       h('button', { class: 'btn', onclick: newMap }, '✦ New'),
       h('button', { class: 'btn', onclick: clearTerrain }, 'Clear terrain'),
       h('button', { class: 'btn', onclick: centerMap }, 'Center')),
+    isDM() ? h('button', { class: 'btn wide danger', onclick: clearAll, title: 'Every square Clear: no terrain, walls, features, tokens or background' }, '⌫ Clear the whole map') : null,
 
     h('div', { class: 'section-title' }, 'Background image'),
     ...bgControls(),
@@ -218,6 +219,20 @@ async function clearTerrain() {
   const cells = makeCells(m.width, m.height);
   if (m.bg) for (const row of cells) for (const c of row) c.terrain = 'none';
   dispatch({ type: 'battle.setMap', map: { width: m.width, height: m.height, cells } });
+}
+
+// DM: wipe the map to bare Clear squares, with no walls, features, tokens or
+// background image. The map's size and lighting settings stay.
+async function clearAll() {
+  const fighting = store.state.battle.combat.active;
+  if (!await confirmDialog('Clear the whole battle map? Every square becomes Clear, and all terrain, walls, features, tokens (characters included) and the background image are removed.'
+    + (fighting ? ' The combat in progress ends.' : ''), 'Clear map', true)) return;
+  if (fighting) dispatch({ type: 'battle.combatEnd' });
+  const m = store.state.map;
+  const cells = makeCells(m.width, m.height);
+  for (const row of cells) for (const c of row) c.terrain = 'none';
+  dispatch({ type: 'battle.setMap', map: { width: m.width, height: m.height, cells, bg: null }, tokens: {} });
+  toast('Battle map cleared');
 }
 
 function exportJson() {

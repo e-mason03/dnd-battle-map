@@ -47,7 +47,9 @@ are throttled (8 per minute per room).
 **Battle map** — terrain / elevation / walls / feature painting, background image
 upload with grid fitting, saved map library, built-in maps any DM can load
 (`maps/presets.js`, drawn as text; loading moves the party to the entrance), PNG and
-JSON export, v1 JSON import.
+JSON export, v1 JSON import. The DM's *Clear the whole map* sets every square to Clear
+(terrain `none`, flat, no feature) and removes all tokens and the background image, ending
+any combat in progress; the map keeps its size and lighting settings.
 BG3-style play: select a token, hover to preview a 5e-costed path (difficult terrain,
 walls and enemies block), click to move (animated). The hotbar shows HP, AC, speed
 left, action/bonus pips, spell slots and actions (hotkeys 1–9). Pick an action → range
