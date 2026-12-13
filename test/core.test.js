@@ -1380,6 +1380,46 @@ test('dungeon traps: hidden, freeze the party, and a save spots or springs them'
   assert.match(s.log.at(-1).text, /the DM rules/);
 });
 
+test('dungeon traps: a failed save deals the trap\'s damage, rolled with the op\'s random numbers', () => {
+  const s = dungeonParty();
+  applyOp(s, op({ type: 'dungeon.addLocation', loc: { id: 'r1', name: 'Hall', width: 12, height: 6 }, outside: 'w' }));
+  applyOp(s, op({ type: 'dungeon.addTrap', trap: { id: 'tp', loc: 'r1', col: 4, row: 2, name: 'Spikes', save: 'dex', dc: 30, damage: '2d10+1', dmgType: 'piercing' } }));
+  applyOp(s, op({ type: 'dungeon.addTrap', trap: { id: 'bad', loc: 'r1', col: 6, row: 2, damage: 'lots', dmgType: 'banana' } }));
+  assert.deepEqual([s.dungeon.traps.bad.damage, s.dungeon.traps.bad.dmgType], ['', 'piercing'], 'nonsense damage is dropped');
+  applyOp(s, op({ type: 'dungeon.updateTrap', id: 'bad', patch: { damage: '50d6' } }));
+  assert.equal(s.dungeon.traps.bad.damage, '', 'too many dice');
+  applyOp(s, op({ type: 'dungeon.updateTrap', id: 'bad', patch: { damage: '1D6 + 2', dmgType: 'fire' } }));
+  assert.deepEqual([s.dungeon.traps.bad.damage, s.dungeon.traps.bad.dmgType], ['1d6+2', 'fire']);
+
+  s.dungeon.pos.c1 = [3, 2];
+  applyOp(s, op({ type: 'dungeon.move', charId: 'c1', path: [[3, 2], [4, 2]] }, 'Pat'));
+  // d10s of 0.35 → 4 and 0.85 → 9: 4 + 9 + 1 = 14
+  const save = op({ type: 'dungeon.trapSave', d20: 20, rand: [0.35, 0.85, 0.1] }, 'Pat');
+  applyOp(s, save);
+  assert.equal(s.party.chars.c1.hp, 6);
+  assert.deepEqual(s.dungeon.notice.damage, { amount: 14, type: 'piercing', downed: false, killed: false });
+  assert.match(s.log.at(-1).text, /Aria takes 14 piercing damage\./);
+  assert.ok(playerMessages(save, {}, s).some(m => m.key === 'party'), 'players get the new HP');
+  assert.equal(redactState(s).dungeon.traps.tp.damage, undefined, 'players never learn the dice');
+
+  // The DM rules a fail: it can knock a character out
+  applyOp(s, op({ type: 'dungeon.updateTrap', id: 'tp', patch: { state: 'armed' } }));
+  applyOp(s, op({ type: 'dungeon.move', charId: 'c1', path: [[4, 2], [5, 2]] }, 'Pat'));
+  applyOp(s, op({ type: 'dungeon.move', charId: 'c1', path: [[5, 2], [4, 2]] }, 'Pat'));
+  applyOp(s, op({ type: 'dungeon.trapSave', result: 'fail', rand: [0.99, 0.99] }));
+  assert.equal(s.party.chars.c1.hp, 0);
+  assert.ok(s.party.chars.c1.conditions.includes('unconscious'));
+  assert.match(s.log.at(-1).text, /falls unconscious/);
+  // A pass deals nothing
+  s.party.chars.c2.hp = 20;
+  applyOp(s, op({ type: 'dungeon.updateTrap', id: 'tp', patch: { state: 'armed', dc: 1 } }));
+  s.dungeon.pos.c2 = [4, 3];
+  applyOp(s, op({ type: 'dungeon.move', charId: 'c2', path: [[4, 3], [4, 2]] }, 'Sam'));
+  applyOp(s, op({ type: 'dungeon.trapSave', d20: 10, rand: [0.99, 0.99] }, 'Sam'));
+  assert.equal(s.party.chars.c2.hp, 20);
+  assert.equal(s.dungeon.notice.damage, undefined);
+});
+
 test('dungeon: forgetting makes locations unexplored again and wipes them from players\' map', () => {
   const s = dungeonParty();
   applyOp(s, op({ type: 'dungeon.addLocation', loc: { id: 'r1', name: 'Gatehouse', width: 10, height: 8 } }));

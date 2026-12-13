@@ -174,13 +174,16 @@ notes, map position, reveal / forget, and monsters (the battle map's whole monst
 `MONSTER_TOKENS`, and its ＋ Custom stat-block dialog). *Forget all* (one location) or *Forget the whole dungeon* (`dungeon.reveal`, `all: false`)
 makes locations unexplored again: dark, off the players' dungeon map (they get the whole section),
 and heading back in needs a vote; what the party sees right now stays seen.
-*Hidden traps* (`dungeon.traps`, DM-placed with a name, save ability and DC): players never get an
+*Hidden traps* (`dungeon.traps`, DM-placed with a name, save ability, DC, and optional damage
+dice and type, editable later): players never get an
 armed trap. A party character whose walk crosses one stops on it and the party freezes
 (`dungeon.pending`: no moves or travel, the DM's included) until the save is settled
 (`dungeon.trapSave`): the character's player rolls (d20 + the sheet's save bonus, worked out by the
 reducer), or the DM rolls for them or rules pass / fail. A pass: "<Name> noticed a trap!", the
 character steps back to the square they came from and the trap is *found*. A fail: "<Name> has
-triggered a trap. Nice going!", they stay on it and it is *sprung*. Everyone gets the notice
+triggered a trap. Nice going!", they stay on it, it is *sprung*, and it deals its damage to the
+character (temp HP first; it can knock them out). The damage dice are rolled in the reducer
+with `op.rand`, random numbers the sender rolled, since players never see a trap's dice. Everyone gets the notice
 (`dungeon.notice`) as a toast; found and sprung traps show to players. Only armed traps go off;
 the DM can re-arm one. *Saved dungeons* (section `dungeons`, DM only, never sent to players):
 the layout, monsters and traps under a name; loading one starts it fresh (unexplored, traps

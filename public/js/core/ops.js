@@ -14,8 +14,9 @@ import { attacksPerAction, hitDiceFor, hitDiceOf, hitDieHeal, layOnHandsOf } fro
 import {
   emptyDungeon, makeLocation, clampExitPos, exitCell, openWall, closeWall, exitCount, placeBeside, validPath,
   placeParty, partyPos, arrivalCell, revealCurrent, dungeonVision, isTorchItem, torchesCarried,
-  OPPOSITE, DIR_NAME, DIRS, TORCH_MINUTES, TURN_MINUTES, DUNGEON_AMBIENT, LOCATION_KINDS, fmtDungeonTime, travelNeedsVote, armedTrapAt,
+  OPPOSITE, DIR_NAME, DIRS, TORCH_MINUTES, TURN_MINUTES, DUNGEON_AMBIENT, LOCATION_KINDS, fmtDungeonTime, travelNeedsVote, armedTrapAt, trapDamage, TRAP_DAMAGE_TYPES,
 } from './dungeon.js';
+import { roll } from './dice.js';
 import { seenLevel } from './vision.js';
 import { saveBonus, ABILITY_NAMES } from './checks.js';
 
@@ -309,7 +310,7 @@ const TOUCHES = {
   'dungeon.addToken': ['dungeon'], 'dungeon.updateToken': ['dungeon'], 'dungeon.removeToken': ['dungeon'],
   'dungeon.sync': ['dungeon'], 'dungeon.load': ['dungeon', 'log'],
   'dungeon.addTrap': ['dungeon'], 'dungeon.updateTrap': ['dungeon'], 'dungeon.removeTrap': ['dungeon'],
-  'dungeon.trapSave': ['dungeon', 'log', 'stats'],
+  'dungeon.trapSave': ['dungeon', 'party', 'log', 'stats'],
   'dungeon.save': ['dungeons'], 'dungeon.deleteSave': ['dungeons'], 'dungeon.loadSave': ['dungeon', 'log'],
 };
 
@@ -1407,7 +1408,8 @@ const REDUCERS = {
     if (!loc || t.col < 0 || t.row < 0 || t.col >= loc.width || t.row >= loc.height) return;
     (s.dungeon.traps ||= {})[t.id] = {
       id: t.id, loc: t.loc, col: t.col | 0, row: t.row | 0, name: String(t.name || 'Trap').slice(0, 60),
-      save: ABILITY_NAMES[t.save] ? t.save : 'dex', dc: Math.max(1, Math.min(30, t.dc | 0 || 10)), state: 'armed',
+      save: ABILITY_NAMES[t.save] ? t.save : 'dex', dc: Math.max(1, Math.min(30, t.dc | 0 || 10)),
+      damage: trapDamage(t.damage) || '', dmgType: TRAP_DAMAGE_TYPES.includes(t.dmgType) ? t.dmgType : 'piercing', state: 'armed',
     };
   },
   'dungeon.updateTrap'(s, op) {
@@ -1417,6 +1419,8 @@ const REDUCERS = {
     if ('name' in p) t.name = String(p.name || 'Trap').slice(0, 60);
     if (ABILITY_NAMES[p.save]) t.save = p.save;
     if ('dc' in p) t.dc = Math.max(1, Math.min(30, p.dc | 0 || 10));
+    if ('damage' in p && trapDamage(p.damage) !== null) t.damage = trapDamage(p.damage);
+    if (TRAP_DAMAGE_TYPES.includes(p.dmgType)) t.dmgType = p.dmgType;
     if (p.state in { armed: 1, found: 1, sprung: 1 }) t.state = p.state;
   },
   'dungeon.removeTrap'(s, op) {
@@ -1428,7 +1432,9 @@ const REDUCERS = {
   // The save against the trap the party is frozen on: the character's player
   // rolls (op.d20; the bonus comes from their sheet), or the DM decides
   // (op.result 'pass' | 'fail'). A pass: they spot it and step back. A fail:
-  // it goes off. Either way the party can move again.
+  // it goes off and deals its damage, rolled with op.rand (numbers in [0, 1)
+  // the sender rolled, since players don't know the trap's dice). Either way
+  // the party can move again.
   'dungeon.trapSave'(s, op) {
     const d = s.dungeon;
     const p = d.pending;
@@ -1453,6 +1459,17 @@ const REDUCERS = {
     trap.state = pass ? 'found' : 'sprung';
     d.notice = { id: op.id, text, pass, charId: p.charId };
     pushLog(s, op, { kind: 'trap', text: `${text} (${trap.name}: ${detail})` });
+    if (pass || !trap.damage) return;
+    const rand = Array.isArray(op.rand) ? op.rand : [];
+    let i = 0;
+    const rng = () => { const v = rand[i++]; return typeof v === 'number' && v >= 0 && v < 1 ? v : 0.5; };
+    const dmg = roll(trap.damage, { rng }).total;
+    const r = damageCreature(s, { charId: ch.id }, dmg, false);
+    actorStats(s, 'pc:' + ch.id, ch.name, true).dmgTaken += r.dealt;
+    if (r.downed) { actorStats(s, 'pc:' + ch.id, ch.name, true).downs++; s.stats.party.downs++; }
+    d.notice.damage = { amount: dmg, type: trap.dmgType, downed: r.downed, killed: r.killed };
+    pushLog(s, op, { kind: 'trap', text: `${ch.name} takes ${dmg} ${trap.dmgType} damage` + (r.killed ? ' and dies!' : r.downed ? ' and falls unconscious!' : '.') });
+    if (r.concLost || r.concDc) concentrationLog(s, op, ch.name, r, false);
   },
 
   // Room → players: the redacted view of the locations named in op.dungeon
@@ -1791,8 +1808,11 @@ export function playerMessages(op, before, state) {
     // the current location; the rest can change which locations they know.
     case 'dungeon.addLocation': case 'dungeon.removeLocation': case 'dungeon.setExit':
     case 'dungeon.setCurrent': case 'dungeon.travel': case 'dungeon.vote': case 'dungeon.load':
-    case 'dungeon.reveal': case 'dungeon.loadSave': case 'dungeon.trapSave':
+    case 'dungeon.reveal': case 'dungeon.loadSave':
       return [section('dungeon'), ...newEntries(op, state)];
+    // A sprung trap's damage lands on the character sheet
+    case 'dungeon.trapSave':
+      return [section('dungeon'), section('party'), section('stats'), ...newEntries(op, state)];
     case 'dungeon.addTrap': case 'dungeon.updateTrap': case 'dungeon.removeTrap':
     case 'dungeon.move': case 'dungeon.torch': case 'dungeon.advance': case 'dungeon.paint':
     case 'dungeon.updateLocation': case 'dungeon.addToken': case 'dungeon.updateToken': case 'dungeon.removeToken': {

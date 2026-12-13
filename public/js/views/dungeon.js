@@ -10,7 +10,7 @@ import { store, subscribe, onOp, dispatch, isDM, avatarOf } from '../store.js';
 import { tokenView, travelVoters } from '../core/ops.js';
 import {
   DIRS, OPPOSITE, DIR_NAME, STEP, LOCATION_KINDS, DUNGEON_AMBIENT, TORCH_MINUTES,
-  exitCell, wallLength, defaultSize, locMap, partyIds, partyPos, dungeonVision, torchOf, torchesCarried, fmtDungeonTime, travelNeedsVote, TRAP_STATES,
+  exitCell, wallLength, defaultSize, locMap, partyIds, partyPos, dungeonVision, torchOf, torchesCarried, fmtDungeonTime, travelNeedsVote, TRAP_STATES, TRAP_DAMAGE_TYPES, TRAP_MAX_DICE, trapDamage,
 } from '../core/dungeon.js';
 import { ABILITY_NAMES, saveBonus } from '../core/checks.js';
 import { rollD20 } from '../core/dice.js';
@@ -36,7 +36,7 @@ const ui = {
   drag: null,
   tool: { mode: 'select' },         // select | paint { cat, value } | place { monster }
   placeHidden: false,
-  trap: { name: 'Trap', save: 'dex', dc: 13 },   // the next hidden trap to place
+  trap: { name: 'Trap', save: 'dex', dc: 13, damage: '2d10', dmgType: 'piercing' },   // the next hidden trap to place
   viewLoc: null,                    // DM: a location other than the party's, being looked at / built
   preview: false,                   // DM: see it as the players do
   mapOpen: false, mapZoom: 5,
@@ -623,35 +623,41 @@ function renderTrap() {
   const name = ch?.name || 'Someone';
   const ability = ABILITY_NAMES[p.save] || 'Dexterity';
   const bonus = ch ? saveBonus(ch, p.save) : 0;
-  const roll = () => {
-    const r = rollD20();
-    send({ type: 'dungeon.trapSave', d20: r.value });
-  };
+  const roll = () => send({ type: 'dungeon.trapSave', d20: rollD20().value, rand: trapRand() });
   const mine = controls(p.charId) && !isDM();
   trapEl.append(...[
     h('div', { class: 'trap-title' }, '⚠️ Something clicks underfoot…'),
     h('p', {}, mine ? `${name}, make a ${ability} saving throw!` : `${name} must make a ${ability} saving throw.`),
-    isDM() && trap ? h('small', { class: 'muted' }, `${trap.name} · DC ${trap.dc} · ${name}'s bonus ${bonus >= 0 ? '+' : ''}${bonus}`) : null,
+    isDM() && trap ? h('small', { class: 'muted' }, `${trap.name} · DC ${trap.dc} · ${name}'s bonus ${bonus >= 0 ? '+' : ''}${bonus} · ${trapHurt(trap)} on a fail`) : null,
     !mine && !isDM() ? h('small', { class: 'muted' }, 'The party is frozen until they roll.') : null,
     h('div', { class: 'row' }, ...[
       mine ? h('button', { class: 'btn primary', onclick: roll }, `🎲 Roll ${ability} save (${bonus >= 0 ? '+' : ''}${bonus})`) : null,
       isDM() ? h('button', { class: 'btn small', onclick: roll, title: `Roll d20${bonus >= 0 ? '+' : ''}${bonus} for ${name}` }, `🎲 Roll for ${name}`) : null,
       isDM() ? h('button', { class: 'btn small good', onclick: () => send({ type: 'dungeon.trapSave', result: 'pass' }) }, 'Passes') : null,
-      isDM() ? h('button', { class: 'btn small danger', onclick: () => send({ type: 'dungeon.trapSave', result: 'fail' }) }, 'Fails') : null,
+      isDM() ? h('button', { class: 'btn small danger', onclick: () => send({ type: 'dungeon.trapSave', result: 'fail', rand: trapRand() }) }, 'Fails') : null,
     ].filter(Boolean)),
   ].filter(Boolean));
 }
 
+// Random numbers for the trap's damage dice: the roller doesn't know them
+// (players never see a trap's dice), so the reducer rolls with these
+const trapRand = () => Array.from({ length: TRAP_MAX_DICE }, () => Math.random());
+const trapHurt = t => (t.damage ? `${t.damage} ${t.dmgType}` : 'no damage');
+
 let lastNoticeId;   // undefined until the first sync, so loading the page stays quiet
 function noticeTrap() {
   const n = dungeon().notice;
-  if (n && n.id !== lastNoticeId && lastNoticeId !== undefined) toast(`${n.pass ? '⚠️' : '💥'} ${n.text}`, !n.pass);
+  if (n && n.id !== lastNoticeId && lastNoticeId !== undefined) {
+    const hurt = n.damage ? ` ${store.state.party.chars[n.charId]?.name || 'They'} takes ${n.damage.amount} ${n.damage.type} damage${n.damage.killed ? ' and dies!' : n.damage.downed ? ' and falls unconscious!' : '.'}` : '';
+    toast(`${n.pass ? '⚠️' : '💥'} ${n.text}${hurt}`, !n.pass);
+  }
   lastNoticeId = n?.id ?? null;
 }
 
 function placeTrap(loc, c, r) {
   const t = ui.trap;
-  dispatch({ type: 'dungeon.addTrap', trap: { id: 'trap-' + uid(8), loc: loc.id, col: c, row: r, name: t.name || 'Trap', save: t.save, dc: t.dc } });
+  if (trapDamage(t.damage) === null) { toast(`Damage must be dice like 2d10 or 4d6+2 (at most ${TRAP_MAX_DICE} dice)`, true); return; }
+  dispatch({ type: 'dungeon.addTrap', trap: { id: 'trap-' + uid(8), loc: loc.id, col: c, row: r, name: t.name || 'Trap', save: t.save, dc: t.dc, damage: t.damage, dmgType: t.dmgType } });
 }
 
 function trapSection(loc) {
@@ -666,14 +672,40 @@ function trapSection(loc) {
       field('Save', h('select', { onchange: e => { tr.save = e.target.value; } },
         Object.entries(ABILITY_NAMES).map(([k, v]) => h('option', { value: k, selected: tr.save === k }, v.slice(0, 3).toUpperCase())))),
       field('DC', h('input', { type: 'number', value: tr.dc, min: 1, max: 30, style: { width: '64px' }, oninput: e => { tr.dc = +e.target.value || 10; } }))),
+    h('div', { class: 'row' },
+      field('Damage on a fail', h('input', { type: 'text', value: tr.damage, placeholder: 'e.g. 2d10 (blank: none)', maxlength: 20, oninput: e => { tr.damage = e.target.value; } })),
+      field('Type', h('select', { onchange: e => { tr.dmgType = e.target.value; } },
+        TRAP_DAMAGE_TYPES.map(k => h('option', { value: k, selected: tr.dmgType === k }, k[0].toUpperCase() + k.slice(1)))))),
     h('button', { class: 'btn wide' + (t.mode === 'trap' ? ' active' : ''), onclick: () => setTool(t.mode === 'trap' ? { mode: 'select' } : { mode: 'trap' }) },
       t.mode === 'trap' ? 'Click a square… (Esc to stop)' : '⚠️ Place a hidden trap'),
     traps.length ? h('div', { class: 'list' }, traps.map(x => h('div', { class: 'roster-row compact' },
-      h('span', { class: 'grow' }, x.name, ' ', h('small', {}, `${colLabel(x.col)}${x.row + 1} · ${x.save.toUpperCase()} DC ${x.dc} · ${TRAP_STATES[x.state]}`)),
+      h('span', { class: 'grow' }, x.name, ' ', h('small', {}, `${colLabel(x.col)}${x.row + 1} · ${x.save.toUpperCase()} DC ${x.dc} · ${trapHurt(x)} · ${TRAP_STATES[x.state]}`)),
+      h('button', { class: 'icon-btn', title: 'Edit', onclick: () => editTrap(x) }, '✎'),
       x.state !== 'armed' ? h('button', { class: 'icon-btn', title: 'Re-arm (hidden again)', onclick: () => dispatch({ type: 'dungeon.updateTrap', id: x.id, patch: { state: 'armed' } }) }, '↺') : null,
       h('button', { class: 'icon-btn', title: 'Remove', onclick: () => dispatch({ type: 'dungeon.removeTrap', id: x.id }) }, '✕')))) : null,
-    h('p', { class: 'hint' }, 'Players never see a trap until it is found. A character who steps on one freezes the party until they roll the save: pass and they spot it and step back; fail and it goes off.'),
+    h('p', { class: 'hint' }, 'Players never see a trap until it is found. A character who steps on one freezes the party until they roll the save: pass and they spot it and step back; fail and it goes off, dealing its damage.'),
   ];
+}
+
+function editTrap(t) {
+  const f = {
+    name: h('input', { type: 'text', value: t.name, maxlength: 60 }),
+    save: h('select', {}, Object.entries(ABILITY_NAMES).map(([k, v]) => h('option', { value: k, selected: t.save === k }, v))),
+    dc: h('input', { type: 'number', value: t.dc, min: 1, max: 30 }),
+    damage: h('input', { type: 'text', value: t.damage || '', placeholder: 'e.g. 2d10 (blank: none)', maxlength: 20 }),
+    dmgType: h('select', {}, TRAP_DAMAGE_TYPES.map(k => h('option', { value: k, selected: t.dmgType === k }, k[0].toUpperCase() + k.slice(1)))),
+  };
+  openModal({
+    title: `⚠️ ${t.name}`,
+    body: h('div', { class: 'form-grid' }, field('Name', f.name), field('Save', f.save), field('DC', f.dc), h('span'),
+      field('Damage on a fail', f.damage), field('Type', f.dmgType)),
+    actions: [{ label: 'Cancel' }, {
+      label: 'Save', class: 'primary', onClick: () => {
+        if (trapDamage(f.damage.value) === null) { toast(`Damage must be dice like 2d10 or 4d6+2 (at most ${TRAP_MAX_DICE} dice)`, true); return false; }
+        dispatch({ type: 'dungeon.updateTrap', id: t.id, patch: { name: f.name.value, save: f.save.value, dc: +f.dc.value, damage: f.damage.value, dmgType: f.dmgType.value } });
+      },
+    }],
+  });
 }
 
 // ---------------- Saved dungeons ----------------
