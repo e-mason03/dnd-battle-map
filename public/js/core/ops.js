@@ -39,7 +39,7 @@ export function initialState() {
     hex: {
       cols: 18, rows: 12, orientation: 'flat', size: 46, offsetX: 0, offsetY: 0,
       bg: null, fog: true, terrainAlpha: 1, milesPerHex: 6,
-      hexes: {}, party: null, day: 1,
+      hexes: {}, party: null, caravan: null, day: 1,
     },
     party: { chars: {}, items: [] },
     npcs: {},
@@ -283,7 +283,7 @@ const TOUCHES = {
   'battle.setInit': ['battle'], 'battle.turnState': ['battle'],
   'battle.saveMap': ['maps'], 'battle.loadMap': ['map', 'battle'], 'battle.deleteMap': ['maps'],
   'hex.paint': ['hex'], 'hex.setMany': ['hex'], 'hex.setHex': ['hex'], 'hex.config': ['hex'],
-  'hex.moveParty': ['hex', 'stats', 'adventure', 'log'], 'hex.vote': ['hex', 'stats', 'adventure'], 'hex.advanceDay': ['hex', 'stats', 'adventure'],
+  'hex.moveParty': ['hex', 'stats', 'adventure', 'log'], 'hex.moveCaravan': ['hex'], 'hex.vote': ['hex', 'stats', 'adventure'], 'hex.advanceDay': ['hex', 'stats', 'adventure'],
   'party.upsertChar': ['party', 'adventure'], 'party.updateChar': ['party'], 'party.hp': ['party', 'log'],
   'party.slot': ['party'], 'party.rest': ['party', 'battle', 'log'], 'party.removeChar': ['party', 'battle'],
   'battle.concentration': ['battle', 'party', 'log', 'stats'], 'battle.setVision': ['map'],
@@ -303,7 +303,7 @@ export const touchedSections = op => TOUCHES[op.type] || [];
 
 const DM_ONLY = new Set([
   'battle.setTokens', 'battle.setVision', 'battle.combatStart', 'battle.combatEnd', 'battle.combatPrev', 'battle.saveMap', 'battle.loadMap',
-  'battle.deleteMap', 'hex.config', 'hex.advanceDay', 'hex.moveParty', 'hex.setMany', 'npc.upsert', 'npc.remove',
+  'battle.deleteMap', 'hex.config', 'hex.advanceDay', 'hex.moveParty', 'hex.moveCaravan', 'hex.setMany', 'npc.upsert', 'npc.remove',
   'room.settings', 'encounter.update', 'encounter.remove', 'party.removeChar',
 ]);
 const EDITOR_OPS = new Set(['battle.paint', 'battle.setMap', 'battle.setBg', 'hex.paint', 'hex.setHex']);
@@ -759,6 +759,7 @@ const REDUCERS = {
       if (v) s.hex.hexes[k] = v; else delete s.hex.hexes[k];
     }
     if ('party' in op) s.hex.party = op.party;
+    if ('caravan' in op) s.hex.caravan = op.caravan;
   },
 
   'hex.setHex'(s, op) {
@@ -767,6 +768,12 @@ const REDUCERS = {
   },
 
   'hex.config'(s, op) { Object.assign(s.hex, op.patch); },
+
+  // The DM's caravan marker: op.to places or moves it, null removes it
+  'hex.moveCaravan'(s, op) {
+    const to = op.to;
+    s.hex.caravan = Array.isArray(to) && to.length === 2 ? [+to[0], +to[1]] : null;
+  },
 
   'hex.moveParty'(s, op) {
     const from = s.hex.party;
@@ -1111,6 +1118,13 @@ export function healthLabel(v) {
   return HEALTH_LABEL[v.redacted ? v.health : healthState(v.hp ?? 0, v.maxHp ?? 0)];
 }
 
+// Players see the caravan only where they can see the hex it's on
+function visibleCaravan(hex) {
+  const cv = hex.caravan;
+  if (!cv) return null;
+  return !hex.fog || hex.hexes[hexKey(...cv)]?.revealed ? cv : null;
+}
+
 function redactHex(h, fog) {
   if (!h) return null;
   const { dmNote, ...rest } = h;
@@ -1140,7 +1154,7 @@ export function redactSection(key, value, state) {
         const r = redactHex(h, value.fog);
         if (r) hexes[k] = r;
       }
-      return { ...value, hexes };
+      return { ...value, hexes, caravan: visibleCaravan(value) };
     }
     case 'maps': return {};
     case 'encounters': return value.map(e => ({ ...e, notes: '' }));
@@ -1185,7 +1199,7 @@ export function playerMessages(op, before, state) {
   const hexMsg = keys => {
     const hexes = {};
     for (const k of keys) hexes[k] = redactHex(state.hex.hexes[k], state.hex.fog);
-    return { type: 'op', op: { type: 'hex.setMany', id: op.id, ts: op.ts, by: op.by, hexes, party: state.hex.party } };
+    return { type: 'op', op: { type: 'hex.setMany', id: op.id, ts: op.ts, by: op.by, hexes, party: state.hex.party, caravan: visibleCaravan(state.hex) } };
   };
 
   const setTokens = tokens => ({ type: 'op', op: { type: 'battle.setTokens', id: op.id, ts: op.ts, by: op.by, tokens } });
@@ -1226,6 +1240,8 @@ export function playerMessages(op, before, state) {
       const keys = [[c, r], ...hexNeighbors(c, r, state.hex.orientation)].map(([a, b]) => hexKey(a, b));
       return [opMsg, hexMsg(keys)];
     }
+    case 'hex.moveCaravan':
+      return [hexMsg([])];
     case 'hex.config':
       return [section('hex')];
     // The room decides the outcome (route, revealed hexes); players get the result

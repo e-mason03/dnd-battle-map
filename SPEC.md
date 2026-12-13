@@ -132,6 +132,10 @@ trails (right-drag removes); each hex's `path` lists the neighbors it connects t
 draw over terrain and under icons, never replacing either. The party takes the quickest
 route, and steps along a path are 25% faster (cost 0.8), which the route preview,
 distance/days tooltip and travel log reflect.
+*Caravan*: one DM-placed 🐪 marker (`hex.caravan`, op `hex.moveCaravan`, `to: null`
+removes it), placed or moved with the Caravan tool, a hex's "Caravan here" or by dragging it
+in Inspect mode. It does not travel with the party or reveal fog. Players see it only while
+its hex is revealed.
 
 **Party** — import from D&D Beyond by character link (fetched through the room; the
 sheet must be Public) or by uploading/pasting the v5 character JSON; re-sync keeps
