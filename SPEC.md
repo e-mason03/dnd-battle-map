@@ -47,7 +47,9 @@ are throttled (8 per minute per room).
 **Battle map** — terrain / elevation / walls / feature painting, background image
 upload with grid fitting, saved map library, built-in maps any DM can load
 (`maps/presets.js`, drawn as text; loading moves the party to the entrance), PNG and
-JSON export, v1 JSON import.
+JSON export, v1 JSON import. The DM's *Clear the whole map* sets every square to Clear
+(terrain `none`, flat, no feature) and removes all tokens and the background image, ending
+any combat in progress; the map keeps its size and lighting settings.
 BG3-style play: select a token, hover to preview a 5e-costed path (difficult terrain,
 walls and enemies block), click to move (animated). The hotbar shows HP, AC, speed
 left, action/bonus pips, spell slots and actions (hotkeys 1–9). Pick an action → range
@@ -147,7 +149,13 @@ on; players see only doorways they've seen and can only travel through those.
 *Movement*: inside a location each player walks their own character (click it, then a square:
 pathing as on the battle map; walls the player hasn't seen stop the walk in the reducer). The
 whole party goes through a doorway together, which takes one 10-minute exploration turn
-(`dungeon.turn`). The DM can pass turns (+10 min, +1 hour) and move the party anywhere.
+(`dungeon.turn`). Through a doorway into a location the party has already
+been in, any player with a living character just leads the way. Leaving the dungeon, or heading
+into a location none of them has entered, is put to a vote instead (`dungeon.vote`, state
+`dungeon.vote`): the proposer agrees, and the party goes once every player with a living
+character agrees, as with Hexcrawl travel. The vote shows in the map's top-right corner and on its
+arrow; it lapses when the party moves anyway. The DM never votes: their arrow clicks move the
+party at once, and "Go now" skips a vote in progress. The DM can pass turns (+10 min, +1 hour) and move the party anywhere.
 *Light*: locations are dark (or dim / bright, per location). Torches (🔥 button, or `T`) shed
 bright light 20 ft and dim light 20 ft more, burn 60 minutes (six turns) and come out of the
 character's pack (an inventory item named Torch); a torch put out keeps its minutes. The DM can
@@ -162,7 +170,25 @@ Dungeon ops reach players as the room's redacted result (`dungeon.sync` or the s
 as the op itself. Remembered cells show the room as last seen, without its creatures.
 *Build* (DM): new entrance rooms, exits (new room / hallway, an existing location with a free
 opposite wall, or out of the dungeon), doorway positions, walls / terrain / features, light,
-notes, map position, reveal / forget, and monsters. *Fight here* copies the current location,
+notes, map position, reveal / forget, and monsters (the battle map's whole monster list,
+`MONSTER_TOKENS`, and its ＋ Custom stat-block dialog). *Forget all* (one location) or *Forget the whole dungeon* (`dungeon.reveal`, `all: false`)
+makes locations unexplored again: dark, off the players' dungeon map (they get the whole section),
+and heading back in needs a vote; what the party sees right now stays seen.
+*Hidden traps* (`dungeon.traps`, DM-placed with a name, save ability, DC, and optional damage
+dice and type, editable later): players never get an
+armed trap. A party character whose walk crosses one stops on it and the party freezes
+(`dungeon.pending`: no moves or travel, the DM's included) until the save is settled
+(`dungeon.trapSave`): the character's player rolls (d20 + the sheet's save bonus, worked out by the
+reducer), or the DM rolls for them or rules pass / fail. A pass: "<Name> noticed a trap!", the
+character steps back to the square they came from and the trap is *found*. A fail: "<Name> has
+triggered a trap. Nice going!", they stay on it, it is *sprung*, and it deals its damage to the
+character (temp HP first; it can knock them out). The damage dice are rolled in the reducer
+with `op.rand`, random numbers the sender rolled, since players never see a trap's dice. Everyone gets the notice
+(`dungeon.notice`) as a toast; found and sprung traps show to players. Only armed traps go off;
+the DM can re-arm one. *Saved dungeons* (section `dungeons`, DM only, never sent to players):
+the layout, monsters and traps under a name; loading one starts it fresh (unexplored, traps
+armed, the party at the way in, the clock at 0).
+*Fight here* copies the current location,
 the party (lit torches as 20 ft light) and its monsters onto the Battle tab with dynamic lighting.
 *Built-in dungeons* (`maps/dungeons.js`, drawn as text and built by running the dungeon ops):
 The Sunken Crypt, seven locations with traps, lit and magically dark areas, water, and hidden

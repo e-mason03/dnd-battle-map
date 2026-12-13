@@ -1,6 +1,7 @@
 // Run with: npm run check
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { travelNeedsVote } from '../public/js/core/dungeon.js';
 import { initialState, applyOp, canApply, redactState, playerMessages, inspectBefore, tokenView, redactSection, checkAttack } from '../public/js/core/ops.js';
 import { parseDice, roll } from '../public/js/core/dice.js';
 import { hexDistance, hexNeighbors, hexCenter, pixelToHex } from '../public/js/core/hexmath.js';
@@ -944,6 +945,25 @@ test('Young Basilisk template (OotA stat block) shares the Basilisk portrait', a
   assert.equal(monsterArt({ name: 'Young Basilisk 2', art: y.art }).url, 'img/monsters/basilisk.jpg');
 });
 
+test('Skeleton Archer template (Monstershuffler stat block) uses its portrait', async () => {
+  const { monsterArt } = await import('../public/js/constants.js');
+  const a = MONSTER_TOKENS.find(m => m.type === 'skeleton-archer');
+  assert.deepEqual([a.label, a.hp, a.ac, a.speed, a.darkvision, a.initBonus, a.attacksPerAction, a.saves.dex], ['Skeleton Archer', 19, 15, 30, 60, 3, 2, 3]);
+  const [bow, sword] = parseActionText(a.actions);
+  assert.deepEqual([bow.kind, bow.bonus, bow.damage, bow.dmgType, bow.range], ['ranged', 5, '1d8+3', 'piercing', 150]);
+  assert.deepEqual([sword.kind, sword.bonus, sword.damage, sword.range], ['melee', 5, '1d6+3', 5]);
+  assert.deepEqual(monsterArt({ name: 'Skeleton Archer 3' }), { url: 'img/monsters/skeleton-archer.jpg', scene: true });
+});
+
+test('Gelatinous Cube template (2014 Basic Rules stat block)', () => {
+  const g = MONSTER_TOKENS.find(m => m.type === 'gelatinous-cube');
+  assert.deepEqual([g.label, g.hp, g.ac, g.speed, g.size, g.initBonus, g.saves.con], ['Gelatinous Cube', 84, 6, 15, 2, -4, 5]);
+  const [pod, engulf, digest] = parseActionText(g.actions);
+  assert.deepEqual([pod.bonus, pod.damage, pod.dmgType, pod.range], [4, '3d6', 'acid', 5]);
+  assert.deepEqual([engulf.save, engulf.dc, engulf.damage, engulf.half, engulf.conds], ['dex', 12, '3d6', false, ['restrained']]);
+  assert.deepEqual([digest.kind, digest.damage, digest.cost], ['auto', '6d6', 'bonus']);
+});
+
 test('built-in maps: Basilisk Oasis (desert) and Wyvern\'s Perch (badlands) are playable', () => {
   const BLOCKING = ['boulder', 'pillar', 'tree', 'statue'];
   const check = (name, expect) => {
@@ -1164,9 +1184,62 @@ test('dungeon: linked locations line up, travel moves the party and takes a turn
   dark.party.chars.c2.darkvision = 0;
   applyOp(dark, op({ type: 'dungeon.addLocation', loc: { id: 'r1', name: 'A', width: 30, height: 5 }, outside: 'w' }));
   applyOp(dark, op({ type: 'dungeon.addLocation', loc: { id: 'r2', name: 'B', width: 6, height: 6 }, from: { loc: 'r1', dir: 'e' } }));
-  assert.notEqual(canApply({ type: 'dungeon.travel', dir: 'e' }, PLAYER, dark), true);
+  assert.match(canApply({ type: 'dungeon.vote', dir: 'e' }, PLAYER, dark), /found a way/);
   applyOp(dark, op({ type: 'dungeon.reveal', loc: 'r1', all: true }));
-  assert.equal(canApply({ type: 'dungeon.travel', dir: 'e' }, PLAYER, dark), true);
+  assert.equal(canApply({ type: 'dungeon.vote', dir: 'e' }, PLAYER, dark), true);
+});
+
+test('dungeon: leaving, or heading somewhere new, takes a party vote; the DM just goes', () => {
+  const s = dungeonParty();
+  const pat = { name: 'Pat', role: 'player' }, sam = { name: 'Sam', role: 'player' }, dm = { name: 'Dee', role: 'dm' };
+  applyOp(s, op({ type: 'dungeon.addLocation', loc: { id: 'r1', name: 'Gatehouse', width: 10, height: 8 } }));
+  applyOp(s, op({ type: 'dungeon.addLocation', loc: { id: 'h1', name: 'Corridor', kind: 'hall', width: 4, height: 12 }, from: { loc: 'r1', dir: 'n', pos: 4 } }));
+  applyOp(s, op({ type: 'dungeon.reveal', loc: 'r1', all: true }));
+  // Unexplored corridor, and the way out: players can't just go
+  assert.match(canApply({ type: 'dungeon.travel', dir: 'n' }, pat, s), /vote/);
+  assert.match(canApply({ type: 'dungeon.travel', dir: 's' }, pat, s), /vote/);
+  assert.equal(canApply({ type: 'dungeon.travel', dir: 'n' }, dm, s), true, 'the DM overrides');
+  assert.notEqual(canApply({ type: 'dungeon.vote', dir: 'n' }, { name: 'Lurker', role: 'player' }, s), true);
+
+  // Pat proposes (and agrees); Sam says not yet, then agrees: off they go
+  const propose = op({ type: 'dungeon.vote', dir: 'n' }, 'Pat');
+  assert.equal(canApply(propose, pat, s), true);
+  applyOp(s, propose);
+  assert.deepEqual(s.dungeon.vote.votes, { Pat: true });
+  assert.equal(s.dungeon.vote.kind, 'new');
+  assert.equal(redactState(s).dungeon.vote.id, propose.id, 'players see the vote');
+  assert.equal(playerMessages(propose, {}, s)[0].key, 'dungeon');
+  assert.notEqual(canApply({ type: 'dungeon.vote', cancel: true }, sam, s), true, 'only the proposer withdraws');
+  applyOp(s, op({ type: 'dungeon.vote', voteId: propose.id, agree: false }, 'Sam'));
+  assert.equal(s.dungeon.current, 'r1');
+  applyOp(s, op({ type: 'dungeon.vote', voteId: 'stale', agree: true }, 'Sam'));
+  assert.equal(s.dungeon.current, 'r1', 'a vote on an old proposal counts for nothing');
+  applyOp(s, op({ type: 'dungeon.vote', voteId: propose.id, agree: true }, 'Sam'));
+  assert.equal(s.dungeon.current, 'h1');
+  assert.equal(s.dungeon.turn, 1);
+  assert.equal(s.dungeon.vote, null);
+  assert.match(s.log.at(-1).text, /heads north into Corridor/);
+
+  // Back through the explored doorway: no vote needed
+  assert.equal(canApply({ type: 'dungeon.travel', dir: 's' }, pat, s), true);
+  applyOp(s, op({ type: 'dungeon.travel', dir: 's' }, 'Pat'));
+  assert.equal(s.dungeon.current, 'r1');
+
+  // Proposing to leave; the DM moving the party anyway drops the vote
+  applyOp(s, op({ type: 'dungeon.vote', dir: 's' }, 'Sam'));
+  assert.equal(s.dungeon.vote.kind, 'out');
+  applyOp(s, op({ type: 'dungeon.travel', dir: 'n' }, 'Dee'));
+  assert.equal(s.dungeon.vote, null);
+  // A proposal for an explored doorway isn't a vote at all
+  applyOp(s, op({ type: 'dungeon.vote', dir: 's' }, 'Pat'));
+  assert.equal(s.dungeon.vote, null);
+  // A lone player's proposal carries at once
+  delete s.party.chars.c2;
+  applyOp(s, op({ type: 'dungeon.travel', dir: 's' }, 'Pat'));
+  assert.equal(s.dungeon.current, 'r1');
+  applyOp(s, op({ type: 'dungeon.vote', dir: 's' }, 'Pat'));
+  assert.equal(s.dungeon.current, null);
+  assert.match(s.adventure.at(-1).title, /Out of the dungeon/);
 });
 
 test('dungeon: every location keeps an exit; exits come in pairs', () => {
@@ -1243,6 +1316,154 @@ test('dungeon: players see only what the party has seen, and monsters only while
   const seenBefore = local.dungeon.locations.r1.seen;
   applyOp(local, op({ type: 'dungeon.move', charId: 'c1', path: [local.dungeon.pos.c1, [local.dungeon.pos.c1[0] + 1, 2]] }, 'Pat'));
   assert.equal(local.dungeon.locations.r1.seen, seenBefore);
+});
+
+test('dungeon traps: hidden, freeze the party, and a save spots or springs them', () => {
+  const s = dungeonParty();
+  const pat = { name: 'Pat', role: 'player' }, sam = { name: 'Sam', role: 'player' };
+  s.party.chars.c1.saves = { dex: 3 };
+  applyOp(s, op({ type: 'dungeon.addLocation', loc: { id: 'r1', name: 'Hall', width: 12, height: 6 }, outside: 'w' }));
+  applyOp(s, op({ type: 'dungeon.reveal', loc: 'r1', all: true }));
+  applyOp(s, op({ type: 'dungeon.addTrap', trap: { id: 'tp', loc: 'r1', col: 4, row: 2, name: 'Pit', save: 'dex', dc: 14 } }));
+  assert.notEqual(canApply({ type: 'dungeon.addTrap', trap: {} }, pat, s), true, 'only the DM places traps');
+  assert.deepEqual(redactState(s).dungeon.traps, {}, 'armed traps are secret');
+
+  // Aria walks across it: she stops on the trap and the party freezes
+  s.dungeon.pos.c1 = [1, 2];
+  const walk = op({ type: 'dungeon.move', charId: 'c1', path: [[1, 2], [2, 2], [3, 2], [4, 2], [5, 2], [6, 2]] }, 'Pat');
+  applyOp(s, walk);
+  assert.deepEqual(s.dungeon.pos.c1, [4, 2]);
+  assert.deepEqual(walk.path.at(-1), [4, 2]);
+  assert.deepEqual(s.dungeon.pending.from, [3, 2]);
+  const red = redactState(s).dungeon;
+  assert.equal(red.pending.charId, 'c1');
+  assert.equal(red.pending.dc, undefined);
+  assert.deepEqual(red.traps, {}, 'still secret while the save is pending');
+  assert.match(canApply({ type: 'dungeon.move', charId: 'c2', path: [] }, sam, s), /frozen/);
+  assert.match(canApply({ type: 'dungeon.travel', dir: 'w' }, sam, s), /frozen/);
+  const before = s.dungeon.pos.c2;
+  applyOp(s, op({ type: 'dungeon.move', charId: 'c2', path: [before, [before[0], before[1] + 1]] }, 'Dee'));
+  assert.deepEqual(s.dungeon.pos.c2, before, 'not even the DM moves the party while frozen');
+  assert.notEqual(canApply({ type: 'dungeon.trapSave', d20: 15 }, sam, s), true, 'only Aria\'s player rolls');
+  assert.notEqual(canApply({ type: 'dungeon.trapSave', result: 'pass' }, pat, s), true, 'only the DM decides outright');
+  assert.equal(canApply({ type: 'dungeon.trapSave', d20: 15 }, pat, s), true);
+
+  // 11 + 3 = 14 vs DC 14: spotted, and she steps back
+  const save = op({ type: 'dungeon.trapSave', d20: 11 }, 'Pat');
+  applyOp(s, save);
+  assert.equal(s.dungeon.pending, null);
+  assert.deepEqual(s.dungeon.pos.c1, [3, 2]);
+  assert.equal(s.dungeon.traps.tp.state, 'found');
+  assert.equal(s.dungeon.notice.text, 'Aria noticed a trap!');
+  assert.match(s.log.at(-1).text, /DEX save 14 vs DC 14/);
+  assert.deepEqual(Object.keys(redactState(s).dungeon.traps), ['tp'], 'a found trap shows');
+  assert.equal(playerMessages(save, {}, s)[0].key, 'dungeon');
+  // A found trap doesn't go off again
+  applyOp(s, op({ type: 'dungeon.move', charId: 'c1', path: [[3, 2], [4, 2], [5, 2]] }, 'Pat'));
+  assert.deepEqual(s.dungeon.pos.c1, [5, 2]);
+  assert.equal(s.dungeon.pending, null);
+
+  // Re-armed, and Bram fails
+  applyOp(s, op({ type: 'dungeon.updateTrap', id: 'tp', patch: { state: 'armed' } }));
+  s.dungeon.pos.c2 = [4, 3];
+  applyOp(s, op({ type: 'dungeon.move', charId: 'c2', path: [[4, 3], [4, 2], [4, 1]] }, 'Sam'));
+  assert.deepEqual(s.dungeon.pos.c2, [4, 2]);
+  applyOp(s, op({ type: 'dungeon.trapSave', d20: 2 }, 'Sam'));
+  assert.deepEqual(s.dungeon.pos.c2, [4, 2], 'a failed save leaves them on it');
+  assert.equal(s.dungeon.traps.tp.state, 'sprung');
+  assert.equal(s.dungeon.notice.text, 'Bram has triggered a trap. Nice going!');
+  // The DM can rule on it too
+  applyOp(s, op({ type: 'dungeon.updateTrap', id: 'tp', patch: { state: 'armed' } }));
+  applyOp(s, op({ type: 'dungeon.move', charId: 'c1', path: [[5, 2], [4, 2]] }, 'Pat'));
+  applyOp(s, op({ type: 'dungeon.trapSave', result: 'pass' }));
+  assert.deepEqual(s.dungeon.pos.c1, [5, 2]);
+  assert.match(s.log.at(-1).text, /the DM rules/);
+});
+
+test('dungeon traps: a failed save deals the trap\'s damage, rolled with the op\'s random numbers', () => {
+  const s = dungeonParty();
+  applyOp(s, op({ type: 'dungeon.addLocation', loc: { id: 'r1', name: 'Hall', width: 12, height: 6 }, outside: 'w' }));
+  applyOp(s, op({ type: 'dungeon.addTrap', trap: { id: 'tp', loc: 'r1', col: 4, row: 2, name: 'Spikes', save: 'dex', dc: 30, damage: '2d10+1', dmgType: 'piercing' } }));
+  applyOp(s, op({ type: 'dungeon.addTrap', trap: { id: 'bad', loc: 'r1', col: 6, row: 2, damage: 'lots', dmgType: 'banana' } }));
+  assert.deepEqual([s.dungeon.traps.bad.damage, s.dungeon.traps.bad.dmgType], ['', 'piercing'], 'nonsense damage is dropped');
+  applyOp(s, op({ type: 'dungeon.updateTrap', id: 'bad', patch: { damage: '50d6' } }));
+  assert.equal(s.dungeon.traps.bad.damage, '', 'too many dice');
+  applyOp(s, op({ type: 'dungeon.updateTrap', id: 'bad', patch: { damage: '1D6 + 2', dmgType: 'fire' } }));
+  assert.deepEqual([s.dungeon.traps.bad.damage, s.dungeon.traps.bad.dmgType], ['1d6+2', 'fire']);
+
+  s.dungeon.pos.c1 = [3, 2];
+  applyOp(s, op({ type: 'dungeon.move', charId: 'c1', path: [[3, 2], [4, 2]] }, 'Pat'));
+  // d10s of 0.35 → 4 and 0.85 → 9: 4 + 9 + 1 = 14
+  const save = op({ type: 'dungeon.trapSave', d20: 20, rand: [0.35, 0.85, 0.1] }, 'Pat');
+  applyOp(s, save);
+  assert.equal(s.party.chars.c1.hp, 6);
+  assert.deepEqual(s.dungeon.notice.damage, { amount: 14, type: 'piercing', downed: false, killed: false });
+  assert.match(s.log.at(-1).text, /Aria takes 14 piercing damage\./);
+  assert.ok(playerMessages(save, {}, s).some(m => m.key === 'party'), 'players get the new HP');
+  assert.equal(redactState(s).dungeon.traps.tp.damage, undefined, 'players never learn the dice');
+
+  // The DM rules a fail: it can knock a character out
+  applyOp(s, op({ type: 'dungeon.updateTrap', id: 'tp', patch: { state: 'armed' } }));
+  applyOp(s, op({ type: 'dungeon.move', charId: 'c1', path: [[4, 2], [5, 2]] }, 'Pat'));
+  applyOp(s, op({ type: 'dungeon.move', charId: 'c1', path: [[5, 2], [4, 2]] }, 'Pat'));
+  applyOp(s, op({ type: 'dungeon.trapSave', result: 'fail', rand: [0.99, 0.99] }));
+  assert.equal(s.party.chars.c1.hp, 0);
+  assert.ok(s.party.chars.c1.conditions.includes('unconscious'));
+  assert.match(s.log.at(-1).text, /falls unconscious/);
+  // A pass deals nothing
+  s.party.chars.c2.hp = 20;
+  applyOp(s, op({ type: 'dungeon.updateTrap', id: 'tp', patch: { state: 'armed', dc: 1 } }));
+  s.dungeon.pos.c2 = [4, 3];
+  applyOp(s, op({ type: 'dungeon.move', charId: 'c2', path: [[4, 3], [4, 2]] }, 'Sam'));
+  applyOp(s, op({ type: 'dungeon.trapSave', d20: 10, rand: [0.99, 0.99] }, 'Sam'));
+  assert.equal(s.party.chars.c2.hp, 20);
+  assert.equal(s.dungeon.notice.damage, undefined);
+});
+
+test('dungeon: forgetting makes locations unexplored again and wipes them from players\' map', () => {
+  const s = dungeonParty();
+  applyOp(s, op({ type: 'dungeon.addLocation', loc: { id: 'r1', name: 'Gatehouse', width: 10, height: 8 } }));
+  applyOp(s, op({ type: 'dungeon.addLocation', loc: { id: 'h1', name: 'Corridor', kind: 'hall', width: 4, height: 12 }, from: { loc: 'r1', dir: 'n', pos: 4 } }));
+  applyOp(s, op({ type: 'dungeon.travel', dir: 'n' }));
+  applyOp(s, op({ type: 'dungeon.travel', dir: 's' }));
+  assert.ok(s.dungeon.locations.h1.visited);
+  assert.deepEqual(Object.keys(redactState(s).dungeon.locations).sort(), ['h1', 'r1']);
+  const forget = op({ type: 'dungeon.reveal', all: false });
+  assert.notEqual(canApply(forget, { name: 'Pat', role: 'player' }, s), true);
+  applyOp(s, forget);
+  const { r1, h1 } = s.dungeon.locations;
+  assert.equal(h1.visited, false);
+  assert.equal(seenCount(h1), 0);
+  assert.ok(seenCount(r1) > 0, 'what Bram sees right now stays seen');
+  // Players get the whole section, so the corridor leaves their map
+  const msg = playerMessages(forget, {}, s)[0];
+  assert.equal(msg.type, 'section');
+  assert.deepEqual(Object.keys(msg.value.locations), ['r1']);
+  assert.equal(travelNeedsVote(s.dungeon, 'n'), 'new', 'heading back in needs a vote again');
+});
+
+test('dungeon: saved dungeons load fresh, with traps re-armed, and stay with the DM', () => {
+  const s = dungeonParty();
+  applyOp(s, op({ type: 'dungeon.addLocation', loc: { id: 'r1', name: 'Gatehouse', width: 10, height: 8 } }));
+  applyOp(s, op({ type: 'dungeon.addToken', token: { id: 'g', loc: 'r1', name: 'Goblin', col: 5, row: 3, hp: 7, maxHp: 7, ac: 15 } }));
+  applyOp(s, op({ type: 'dungeon.addTrap', trap: { id: 'tp', loc: 'r1', col: 4, row: 2, save: 'wis', dc: 12 } }));
+  applyOp(s, op({ type: 'dungeon.updateTrap', id: 'tp', patch: { state: 'sprung' } }));
+  const save = op({ type: 'dungeon.save', name: 'Gate' });
+  assert.notEqual(canApply(save, { name: 'Pat', role: 'player' }, s), true);
+  applyOp(s, save);
+  assert.deepEqual(playerMessages(save, {}, s), []);
+  assert.deepEqual(redactState(s).dungeons, {}, 'players never get saved dungeons');
+  applyOp(s, op({ type: 'dungeon.advance', n: 3 }));
+  applyOp(s, op({ type: 'dungeon.removeToken', id: 'g' }));
+  applyOp(s, op({ type: 'dungeon.loadSave', name: 'Gate' }));
+  const d = s.dungeon;
+  assert.equal(d.turn, 0);
+  assert.equal(d.current, 'r1');
+  assert.ok(d.tokens.g, 'monsters come back');
+  assert.equal(d.traps.tp.state, 'armed');
+  assert.equal(s.dungeons.Gate.locations.r1.visited, true, 'the save itself is untouched');
+  applyOp(s, op({ type: 'dungeon.deleteSave', name: 'Gate' }));
+  assert.deepEqual(s.dungeons, {});
 });
 
 test('built-in dungeon: The Sunken Crypt loads, links up, and can be walked end to end', async () => {

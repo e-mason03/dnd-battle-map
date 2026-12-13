@@ -113,6 +113,20 @@ export const MONSTER_TOKENS = [
   { type: 'sandworm',    label: 'Sandworm',    abbr: 'Sw', color: '#b08d57', hp: 149, ac: 18, speed: 40, size: 3, initBonus: 2, attacksPerAction: 2,
     saves: { str: 9, dex: 2, con: 9, int: -4, wis: -1, cha: -4 },
     actions: 'Bite | melee | 9 | 2d10+5 piercing | 15\nSlam | melee | 9 | 3d8+5 bludgeoning | 30\nSlam Knockdown | save:str | 15 | | 30 | | bonus, nohalf, cond:prone' },
+  // Skeleton Archer (Monstershuffler community stat block, CR 1): multiattack is two longbow
+  // shots. Saves are its ability modifiers. Vulnerable to bludgeoning; immune to poison,
+  // exhaustion and poisoned (not modelled). Portrait: img/monsters/skeleton-archer.jpg.
+  { type: 'skeleton-archer', label: 'Skeleton Archer', abbr: 'SA', color: '#8c8a7d', hp: 19, ac: 15, speed: 30, darkvision: 60, initBonus: 3, attacksPerAction: 2,
+    saves: { str: -1, dex: 3, con: 2, int: -2, wis: -1, cha: -3 },
+    actions: 'Longbow | ranged | 5 | 1d8+3 piercing | 150\nShortsword | melee | 5 | 1d6+3 piercing | 5' },
+  // Gelatinous Cube (Basic Rules 2014, CR 2): Large, transparent (DC 15 Perception to spot while
+  // still). Blindsight 60 ft is played as darkvision 60. Engulf: on a failed DC 12 Dex save a
+  // creature takes 3d6 acid and is restrained (engulfed); a success takes nothing. Engulfed
+  // creatures take 6d6 acid at the start of each of the cube's turns: roll Digest (bonus here so
+  // it doesn't use the action). Escaping takes an action and a DC 12 Strength check.
+  { type: 'gelatinous-cube', label: 'Gelatinous Cube', abbr: 'GC', color: '#5fb8a0', hp: 84, ac: 6, speed: 15, size: 2, darkvision: 60, initBonus: -4,
+    saves: { str: 2, dex: -4, con: 5, int: -5, wis: -2, cha: -5 },
+    actions: 'Pseudopod | melee | 4 | 3d6 acid | 5\nEngulf | save:dex | 12 | 3d6 acid | 5 | | nohalf, cond:restrained\nDigest | auto | 0 | 6d6 acid | 5 | | bonus' },
   { type: 'npc',         label: 'NPC',         abbr: 'NP', color: '#2e6b8a', hp: 10, ac: 10, actions: 'Club | melee | 2 | 1d4 bludgeoning | 5' },
 ];
 

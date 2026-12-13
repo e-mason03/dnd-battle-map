@@ -584,6 +584,11 @@ body:not([data-view=battle]):not([data-view=hex]) .dice-pops { right: 16px; }
 .dungeon-info small { color: var(--muted); }
 .dungeon-info .sep { color: var(--muted); }
 .dungeon-info.away { border-color: var(--accent); }
+.trap-card { position: absolute; top: 40%; left: 50%; transform: translate(-50%, -50%); z-index: 7; min-width: 320px; max-width: 440px; background: rgba(40,12,12,0.96); border: 2px solid #d62828; border-radius: var(--radius); padding: 14px 16px; box-shadow: var(--shadow), 0 0 30px rgba(214,40,40,0.35); display: flex; flex-direction: column; gap: 8px; text-align: center; animation: fade .15s; }
+.trap-card .trap-title { font-family: 'Cinzel', serif; color: #ffb3b3; font-size: 17px; }
+.trap-card p { margin: 0; }
+.trap-card .row { justify-content: center; flex-wrap: wrap; }
+.dungeon-vote { position: absolute; top: 12px; right: 12px; z-index: 5; margin: 0; width: 280px; background: rgba(22,20,48,0.95); box-shadow: var(--shadow); }
 .dmap { position: absolute; top: 64px; left: 12px; width: 230px; height: 230px; border-radius: 50%; overflow: hidden; z-index: 6; border: 3px solid #b8893a; background: #000; box-shadow: var(--shadow), inset 0 0 30px #000; animation: fade .15s; }
 .dmap canvas { display: block; }
 .dmap::after { content: ''; position: absolute; inset: 0; border-radius: 50%; box-shadow: inset 0 0 26px 6px #000; pointer-events: none; }

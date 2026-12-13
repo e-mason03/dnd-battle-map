@@ -111,6 +111,7 @@ function buildTab() {
       h('button', { class: 'btn', onclick: newMap }, '✦ New'),
       h('button', { class: 'btn', onclick: clearTerrain }, 'Clear terrain'),
       h('button', { class: 'btn', onclick: centerMap }, 'Center')),
+    isDM() ? h('button', { class: 'btn wide danger', onclick: clearAll, title: 'Every square Clear: no terrain, walls, features, tokens or background' }, '⌫ Clear the whole map') : null,
 
     h('div', { class: 'section-title' }, 'Background image'),
     ...bgControls(),
@@ -220,6 +221,20 @@ async function clearTerrain() {
   dispatch({ type: 'battle.setMap', map: { width: m.width, height: m.height, cells } });
 }
 
+// DM: wipe the map to bare Clear squares, with no walls, features, tokens or
+// background image. The map's size and lighting settings stay.
+async function clearAll() {
+  const fighting = store.state.battle.combat.active;
+  if (!await confirmDialog('Clear the whole battle map? Every square becomes Clear, and all terrain, walls, features, tokens (characters included) and the background image are removed.'
+    + (fighting ? ' The combat in progress ends.' : ''), 'Clear map', true)) return;
+  if (fighting) dispatch({ type: 'battle.combatEnd' });
+  const m = store.state.map;
+  const cells = makeCells(m.width, m.height);
+  for (const row of cells) for (const c of row) c.terrain = 'none';
+  dispatch({ type: 'battle.setMap', map: { width: m.width, height: m.height, cells, bg: null }, tokens: {} });
+  toast('Battle map cleared');
+}
+
 function exportJson() {
   const s = store.state;
   const tokens = Object.fromEntries(Object.entries(s.battle.tokens).filter(([, t]) => !t.charId));
@@ -299,7 +314,7 @@ function tokensTab() {
   if (canEdit()) {
     const placingCustom = ui.tool.mode === 'place' && !!ui.tool.template.custom;
     out.push(h('div', { class: 'section-title row-title' }, 'Monsters',
-        h('button', { class: 'btn tiny' + (placingCustom ? ' active' : ''), onclick: openCustomMonster, title: 'Make a monster with your own stats and place it' }, '＋ Custom')),
+        h('button', { class: 'btn tiny' + (placingCustom ? ' active' : ''), onclick: () => openCustomMonster(), title: 'Make a monster with your own stats and place it' }, '＋ Custom')),
       isDM() ? h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: placeHidden, onchange: e => { placeHidden = e.target.checked; } }), 'Place hidden (only you see them)') : null,
       h('div', { class: 'grid-3' }, MONSTER_TOKENS.map(m =>
         toolBtn(m.label, h('div', { class: 'token-circle', style: { background: m.color } }, m.abbr),
@@ -337,10 +352,11 @@ const templateSize = m => m.size ?? (m.type === 'dragon' || m.type === 'giant' |
 
 let lastCustom = null;   // the modal reopens with your last monster
 
-function openCustomMonster() {
+// Also used by the Dungeon tab's builder, which places it its own way (onPlace)
+export function openCustomMonster({ hidden = placeHidden, onPlace = custom => setTool({ mode: 'place', template: { custom, name: custom.name } }) } = {}) {
   const fromTemplate = m => ({
     type: m.type, name: m.label, hp: m.hp, ac: m.ac, speed: m.speed || 30, size: templateSize(m), initBonus: m.initBonus ?? 1,
-    darkvision: m.darkvision || 0, color: m.color, side: 'enemy', saves: { ...(m.saves || {}) }, actions: m.actions || '', hidden: placeHidden,
+    darkvision: m.darkvision || 0, color: m.color, side: 'enemy', saves: { ...(m.saves || {}) }, actions: m.actions || '', hidden,
   });
   const v = lastCustom || fromTemplate(MONSTER_TOKENS.find(m => m.type === 'humanoid') || MONSTER_TOKENS[0]);
   const num = (val, attrs = {}) => h('input', { type: 'number', value: val ?? 0, ...attrs });
@@ -388,7 +404,7 @@ function openCustomMonster() {
           size: +f.size.value, initBonus: +f.initBonus.value | 0, darkvision: Math.max(0, +f.darkvision.value | 0), color: f.color.value,
           side: f.side.value, saves: Object.fromEntries(ABILITIES.map((k, i) => [k, +saves[i].value | 0])), actions: f.actions.value, hidden: f.hidden.checked,
         };
-        setTool({ mode: 'place', template: { custom: lastCustom, name } });
+        onPlace(lastCustom);
       },
     }],
   });

@@ -31,7 +31,44 @@ export const DUNGEON_AMBIENT = { dark: 'Darkness', dim: 'Dim light', bright: 'Br
 export const MIN_SIZE = 3, MAX_SIZE = 60;
 
 export function emptyDungeon() {
-  return { locations: {}, current: null, lastLoc: null, entry: null, pos: {}, tokens: {}, torches: {}, turn: 0 };
+  return { locations: {}, current: null, lastLoc: null, entry: null, pos: {}, tokens: {}, torches: {}, turn: 0, vote: null,
+    traps: {}, pending: null, notice: null };
+}
+
+// Hidden traps: { id, loc, col, row, name, save (ability), dc, damage
+// (dice, '' for none), dmgType, state }. A failed save deals the damage.
+// state: 'armed' (hidden, goes off when a character steps on it), 'found'
+// (spotted: a passed save) or 'sprung' (a failed one). Only armed traps go off.
+export const TRAP_STATES = { armed: 'Armed', found: 'Found', sprung: 'Sprung' };
+export const TRAP_DAMAGE_TYPES = ['piercing', 'slashing', 'bludgeoning', 'fire', 'cold', 'lightning', 'thunder', 'acid', 'poison', 'necrotic', 'radiant', 'force', 'psychic'];
+export const TRAP_MAX_DICE = 40;   // the save op carries this many random numbers to roll them with
+
+// '2d10', '4d6+2', '' → cleaned notation, or null if it isn't dice
+export function trapDamage(text) {
+  const t = String(text ?? '').toLowerCase().replace(/\s+/g, '');
+  if (!t) return '';
+  if (!/^(\d*d\d+|\d+)([+-](\d*d\d+|\d+))*$/.test(t)) return null;
+  let dice = 0;
+  for (const m of t.matchAll(/(\d*)d(\d+)/g)) {
+    dice += parseInt(m[1] || '1', 10);
+    if (+m[2] < 1 || +m[2] > 100) return null;
+  }
+  return dice <= TRAP_MAX_DICE ? t : null;
+}
+
+export function armedTrapAt(d, locId, c, r) {
+  return Object.values(d.traps || {}).find(t => t.loc === locId && t.col === c && t.row === r && t.state === 'armed') || null;
+}
+
+// Whether going through an exit of the current location needs the party's
+// agreement: leaving the dungeon ('out') or heading somewhere none of them
+// has been ('new'). Explored doorways are instant. Works on players' redacted
+// copies too, where unvisited locations are missing.
+export function travelNeedsVote(d, dir) {
+  const ex = d.locations[d.current]?.exits[dir];
+  if (!ex) return null;
+  if (ex.to === null) return 'out';
+  return d.locations[ex.to]?.visited ? null : 'new';
 }
 
 const clampInt = (v, lo, hi) => Math.max(lo, Math.min(hi, Math.round(+v || 0)));

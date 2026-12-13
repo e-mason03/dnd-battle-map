@@ -18,17 +18,18 @@ export function parseDice(notation) {
   return out;
 }
 
-export const rollDie = sides => 1 + Math.floor(Math.random() * sides);
+export const rollDie = (sides, rng = Math.random) => 1 + Math.floor(rng() * sides);
 
-// Rolls a notation. crit=true doubles the number of dice.
-export function roll(notation, { crit = false } = {}) {
+// Rolls a notation. crit=true doubles the number of dice. rng: a source of
+// numbers in [0, 1), Math.random by default (reducers pass one fed by the op).
+export function roll(notation, { crit = false, rng = Math.random } = {}) {
   const p = parseDice(notation);
   const rolls = [];
   let total = p.mod;
   for (const d of p.dice) {
     const n = Math.min(100, d.count * (crit ? 2 : 1));
     for (let i = 0; i < n; i++) {
-      const v = rollDie(d.sides);
+      const v = rollDie(d.sides, rng);
       rolls.push({ sides: d.sides, value: v });
       total += d.sign * v;
     }
