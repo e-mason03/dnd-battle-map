@@ -1164,9 +1164,62 @@ test('dungeon: linked locations line up, travel moves the party and takes a turn
   dark.party.chars.c2.darkvision = 0;
   applyOp(dark, op({ type: 'dungeon.addLocation', loc: { id: 'r1', name: 'A', width: 30, height: 5 }, outside: 'w' }));
   applyOp(dark, op({ type: 'dungeon.addLocation', loc: { id: 'r2', name: 'B', width: 6, height: 6 }, from: { loc: 'r1', dir: 'e' } }));
-  assert.notEqual(canApply({ type: 'dungeon.travel', dir: 'e' }, PLAYER, dark), true);
+  assert.match(canApply({ type: 'dungeon.vote', dir: 'e' }, PLAYER, dark), /found a way/);
   applyOp(dark, op({ type: 'dungeon.reveal', loc: 'r1', all: true }));
-  assert.equal(canApply({ type: 'dungeon.travel', dir: 'e' }, PLAYER, dark), true);
+  assert.equal(canApply({ type: 'dungeon.vote', dir: 'e' }, PLAYER, dark), true);
+});
+
+test('dungeon: leaving, or heading somewhere new, takes a party vote; the DM just goes', () => {
+  const s = dungeonParty();
+  const pat = { name: 'Pat', role: 'player' }, sam = { name: 'Sam', role: 'player' }, dm = { name: 'Dee', role: 'dm' };
+  applyOp(s, op({ type: 'dungeon.addLocation', loc: { id: 'r1', name: 'Gatehouse', width: 10, height: 8 } }));
+  applyOp(s, op({ type: 'dungeon.addLocation', loc: { id: 'h1', name: 'Corridor', kind: 'hall', width: 4, height: 12 }, from: { loc: 'r1', dir: 'n', pos: 4 } }));
+  applyOp(s, op({ type: 'dungeon.reveal', loc: 'r1', all: true }));
+  // Unexplored corridor, and the way out: players can't just go
+  assert.match(canApply({ type: 'dungeon.travel', dir: 'n' }, pat, s), /vote/);
+  assert.match(canApply({ type: 'dungeon.travel', dir: 's' }, pat, s), /vote/);
+  assert.equal(canApply({ type: 'dungeon.travel', dir: 'n' }, dm, s), true, 'the DM overrides');
+  assert.notEqual(canApply({ type: 'dungeon.vote', dir: 'n' }, { name: 'Lurker', role: 'player' }, s), true);
+
+  // Pat proposes (and agrees); Sam says not yet, then agrees: off they go
+  const propose = op({ type: 'dungeon.vote', dir: 'n' }, 'Pat');
+  assert.equal(canApply(propose, pat, s), true);
+  applyOp(s, propose);
+  assert.deepEqual(s.dungeon.vote.votes, { Pat: true });
+  assert.equal(s.dungeon.vote.kind, 'new');
+  assert.equal(redactState(s).dungeon.vote.id, propose.id, 'players see the vote');
+  assert.equal(playerMessages(propose, {}, s)[0].key, 'dungeon');
+  assert.notEqual(canApply({ type: 'dungeon.vote', cancel: true }, sam, s), true, 'only the proposer withdraws');
+  applyOp(s, op({ type: 'dungeon.vote', voteId: propose.id, agree: false }, 'Sam'));
+  assert.equal(s.dungeon.current, 'r1');
+  applyOp(s, op({ type: 'dungeon.vote', voteId: 'stale', agree: true }, 'Sam'));
+  assert.equal(s.dungeon.current, 'r1', 'a vote on an old proposal counts for nothing');
+  applyOp(s, op({ type: 'dungeon.vote', voteId: propose.id, agree: true }, 'Sam'));
+  assert.equal(s.dungeon.current, 'h1');
+  assert.equal(s.dungeon.turn, 1);
+  assert.equal(s.dungeon.vote, null);
+  assert.match(s.log.at(-1).text, /heads north into Corridor/);
+
+  // Back through the explored doorway: no vote needed
+  assert.equal(canApply({ type: 'dungeon.travel', dir: 's' }, pat, s), true);
+  applyOp(s, op({ type: 'dungeon.travel', dir: 's' }, 'Pat'));
+  assert.equal(s.dungeon.current, 'r1');
+
+  // Proposing to leave; the DM moving the party anyway drops the vote
+  applyOp(s, op({ type: 'dungeon.vote', dir: 's' }, 'Sam'));
+  assert.equal(s.dungeon.vote.kind, 'out');
+  applyOp(s, op({ type: 'dungeon.travel', dir: 'n' }, 'Dee'));
+  assert.equal(s.dungeon.vote, null);
+  // A proposal for an explored doorway isn't a vote at all
+  applyOp(s, op({ type: 'dungeon.vote', dir: 's' }, 'Pat'));
+  assert.equal(s.dungeon.vote, null);
+  // A lone player's proposal carries at once
+  delete s.party.chars.c2;
+  applyOp(s, op({ type: 'dungeon.travel', dir: 's' }, 'Pat'));
+  assert.equal(s.dungeon.current, 'r1');
+  applyOp(s, op({ type: 'dungeon.vote', dir: 's' }, 'Pat'));
+  assert.equal(s.dungeon.current, null);
+  assert.match(s.adventure.at(-1).title, /Out of the dungeon/);
 });
 
 test('dungeon: every location keeps an exit; exits come in pairs', () => {

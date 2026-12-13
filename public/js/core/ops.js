@@ -14,7 +14,7 @@ import { attacksPerAction, hitDiceFor, hitDiceOf, hitDieHeal, layOnHandsOf } fro
 import {
   emptyDungeon, makeLocation, clampExitPos, exitCell, openWall, closeWall, exitCount, placeBeside, validPath,
   placeParty, partyPos, arrivalCell, revealCurrent, dungeonVision, isTorchItem, torchesCarried,
-  OPPOSITE, DIR_NAME, DIRS, TORCH_MINUTES, TURN_MINUTES, DUNGEON_AMBIENT, LOCATION_KINDS, fmtDungeonTime,
+  OPPOSITE, DIR_NAME, DIRS, TORCH_MINUTES, TURN_MINUTES, DUNGEON_AMBIENT, LOCATION_KINDS, fmtDungeonTime, travelNeedsVote,
 } from './dungeon.js';
 import { seenLevel } from './vision.js';
 
@@ -302,7 +302,7 @@ const TOUCHES = {
   'room.settings': ['meta'],
   'dungeon.addLocation': ['dungeon', 'log'], 'dungeon.updateLocation': ['dungeon'], 'dungeon.removeLocation': ['dungeon'],
   'dungeon.setExit': ['dungeon'], 'dungeon.paint': ['dungeon'], 'dungeon.reveal': ['dungeon'],
-  'dungeon.setCurrent': ['dungeon', 'log', 'adventure'], 'dungeon.travel': ['dungeon', 'log', 'adventure'],
+  'dungeon.setCurrent': ['dungeon', 'log', 'adventure'], 'dungeon.travel': ['dungeon', 'log', 'adventure'], 'dungeon.vote': ['dungeon', 'log', 'adventure'],
   'dungeon.move': ['dungeon'], 'dungeon.torch': ['dungeon', 'party', 'log'], 'dungeon.advance': ['dungeon', 'log'],
   'dungeon.addToken': ['dungeon'], 'dungeon.updateToken': ['dungeon'], 'dungeon.removeToken': ['dungeon'],
   'dungeon.sync': ['dungeon'], 'dungeon.load': ['dungeon', 'log'],
@@ -396,12 +396,13 @@ export function canApply(op, user, state) {
       return ownsChar(op.charId) || 'Not your character';
     case 'dungeon.travel': {
       if (!travelVoters(state).includes(user.name)) return 'Only players with a living character can lead the party';
-      // Only through doorways the party has found
-      const loc = state.dungeon.locations[state.dungeon.current];
-      const ex = loc?.exits[op.dir];
-      if (!loc || !ex) return true;
-      const [c, r] = exitCell(loc, op.dir, ex.pos);
-      return loc.seen[r * loc.width + c] === '1' || 'The party hasn\'t found a way through there';
+      if (travelNeedsVote(state.dungeon, op.dir)) return 'The party has to agree on that: put it to a vote';
+      return exitFound(state.dungeon, op.dir);
+    }
+    case 'dungeon.vote': {
+      if (op.cancel) return state.dungeon.vote?.by === user.name || 'Only the DM or whoever proposed it can call off the vote';
+      if (!travelVoters(state).includes(user.name)) return 'Only players with a living character can vote';
+      return op.dir ? exitFound(state.dungeon, op.dir) : true;
     }
     case 'adventure.update':
     case 'adventure.remove': {
@@ -1237,6 +1238,32 @@ const REDUCERS = {
     pushLog(s, op, { kind: 'travel', text: `The party heads ${DIR_NAME[op.dir]} into ${B.name}. (${fmtDungeonTime(d.turn)} in the dungeon)` });
   },
 
+  // A vote on going through an exit (see travelNeedsVote): op.dir proposes
+  // it (the proposer agrees), op.agree casts a vote on op.voteId, op.cancel
+  // calls it off. Once every player with a living character agrees, the party
+  // goes. The DM skips it with a plain dungeon.travel.
+  'dungeon.vote'(s, op) {
+    const d = s.dungeon;
+    if (op.cancel) {
+      if (d.vote && (!op.voteId || d.vote.id === op.voteId)) d.vote = null;
+      return;
+    }
+    if (op.dir) {
+      const kind = travelNeedsVote(d, op.dir);
+      if (!kind) return;
+      d.vote = { id: op.id, loc: d.current, dir: op.dir, kind, by: op.by, ts: op.ts, votes: {} };
+      if (travelVoters(s).includes(op.by)) d.vote.votes[op.by] = true;
+    } else {
+      if (!d.vote || d.vote.id !== op.voteId) return;
+      d.vote.votes[op.by] = !!op.agree;
+    }
+    const v = d.vote;
+    if (v.loc !== d.current) { d.vote = null; return; }
+    const voters = travelVoters(s);
+    if (!voters.length || !voters.every(n => v.votes[n] === true)) return;
+    REDUCERS['dungeon.travel'](s, { id: op.id, ts: op.ts, by: op.by, dir: v.dir });
+  },
+
   // Move a character (op.charId) or, for the DM, a monster (op.tokenId) in the
   // current location. The path is cut short where it meets a wall, which a
   // player walking into unexplored darkness can't know about.
@@ -1381,6 +1408,15 @@ const REDUCERS = {
   },
 };
 
+// Players may only go through doorways the party has found
+function exitFound(d, dir) {
+  const loc = d.locations[d.current];
+  const ex = loc?.exits[dir];
+  if (!loc || !ex) return true;
+  const [c, r] = exitCell(loc, dir, ex.pos);
+  return loc.seen[r * loc.width + c] === '1' || 'The party hasn\'t found a way through there';
+}
+
 // Who has to agree before the party travels: every player with a living character
 export function travelVoters(state) {
   const names = Object.values(state.party.chars)
@@ -1395,6 +1431,7 @@ function enterLocation(s, loc, start) {
   const d = s.dungeon;
   d.current = loc.id;
   d.lastLoc = loc.id;
+  d.vote = null;
   placeParty(s, loc, start);
   revealCurrent(s);
 }
@@ -1405,6 +1442,7 @@ function leaveDungeon(s, op) {
   if (!from) return;
   d.current = null;
   d.lastLoc = from.id;
+  d.vote = null;
   d.pos = {};
   d.entry = null;
   pushLog(s, op, { kind: 'travel', text: `The party leaves the dungeon through ${from.name}.` });
@@ -1635,7 +1673,7 @@ export function playerMessages(op, before, state) {
     // (it may carry cells they haven't seen). Moves and torches change just
     // the current location; the rest can change which locations they know.
     case 'dungeon.addLocation': case 'dungeon.removeLocation': case 'dungeon.setExit':
-    case 'dungeon.setCurrent': case 'dungeon.travel': case 'dungeon.load':
+    case 'dungeon.setCurrent': case 'dungeon.travel': case 'dungeon.vote': case 'dungeon.load':
       return [section('dungeon'), ...newEntries(op, state)];
     case 'dungeon.move': case 'dungeon.torch': case 'dungeon.advance': case 'dungeon.paint': case 'dungeon.reveal':
     case 'dungeon.updateLocation': case 'dungeon.addToken': case 'dungeon.updateToken': case 'dungeon.removeToken': {
@@ -1695,6 +1733,6 @@ function newEntries(op, state) {
 // Ops a player's browser can't resolve itself (it lacks monster numbers, or
 // the parts of the dungeon it hasn't seen): the room sends the player-facing
 // messages back to the sender too.
-export const PLAYER_ROUND_TRIP = new Set(['battle.action', 'hex.vote', 'dungeon.move', 'dungeon.torch', 'dungeon.travel']);
+export const PLAYER_ROUND_TRIP = new Set(['battle.action', 'hex.vote', 'dungeon.move', 'dungeon.torch', 'dungeon.travel', 'dungeon.vote']);
 
 export { hexKey, parseHexKey };

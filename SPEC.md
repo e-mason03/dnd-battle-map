@@ -147,7 +147,13 @@ on; players see only doorways they've seen and can only travel through those.
 *Movement*: inside a location each player walks their own character (click it, then a square:
 pathing as on the battle map; walls the player hasn't seen stop the walk in the reducer). The
 whole party goes through a doorway together, which takes one 10-minute exploration turn
-(`dungeon.turn`). The DM can pass turns (+10 min, +1 hour) and move the party anywhere.
+(`dungeon.turn`). Through a doorway into a location the party has already
+been in, any player with a living character just leads the way. Leaving the dungeon, or heading
+into a location none of them has entered, is put to a vote instead (`dungeon.vote`, state
+`dungeon.vote`): the proposer agrees, and the party goes once every player with a living
+character agrees, as with Hexcrawl travel. The vote shows in the map's top-right corner and on its
+arrow; it lapses when the party moves anyway. The DM never votes: their arrow clicks move the
+party at once, and "Go now" skips a vote in progress. The DM can pass turns (+10 min, +1 hour) and move the party anywhere.
 *Light*: locations are dark (or dim / bright, per location). Torches (🔥 button, or `T`) shed
 bright light 20 ft and dim light 20 ft more, burn 60 minutes (six turns) and come out of the
 character's pack (an inventory item named Torch); a torch put out keeps its minutes. The DM can

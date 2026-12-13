@@ -31,7 +31,18 @@ export const DUNGEON_AMBIENT = { dark: 'Darkness', dim: 'Dim light', bright: 'Br
 export const MIN_SIZE = 3, MAX_SIZE = 60;
 
 export function emptyDungeon() {
-  return { locations: {}, current: null, lastLoc: null, entry: null, pos: {}, tokens: {}, torches: {}, turn: 0 };
+  return { locations: {}, current: null, lastLoc: null, entry: null, pos: {}, tokens: {}, torches: {}, turn: 0, vote: null };
+}
+
+// Whether going through an exit of the current location needs the party's
+// agreement: leaving the dungeon ('out') or heading somewhere none of them
+// has been ('new'). Explored doorways are instant. Works on players' redacted
+// copies too, where unvisited locations are missing.
+export function travelNeedsVote(d, dir) {
+  const ex = d.locations[d.current]?.exits[dir];
+  if (!ex) return null;
+  if (ex.to === null) return 'out';
+  return d.locations[ex.to]?.visited ? null : 'new';
 }
 
 const clampInt = (v, lo, hi) => Math.max(lo, Math.min(hi, Math.round(+v || 0)));

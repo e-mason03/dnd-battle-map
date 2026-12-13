@@ -7,10 +7,10 @@
 // ============================================================
 
 import { store, subscribe, onOp, dispatch, isDM, avatarOf } from '../store.js';
-import { tokenView } from '../core/ops.js';
+import { tokenView, travelVoters } from '../core/ops.js';
 import {
   DIRS, OPPOSITE, DIR_NAME, STEP, LOCATION_KINDS, DUNGEON_AMBIENT, TORCH_MINUTES,
-  exitCell, wallLength, defaultSize, locMap, partyIds, partyPos, dungeonVision, torchOf, torchesCarried, fmtDungeonTime,
+  exitCell, wallLength, defaultSize, locMap, partyIds, partyPos, dungeonVision, torchOf, torchesCarried, fmtDungeonTime, travelNeedsVote,
 } from '../core/dungeon.js';
 import { seenLevel } from '../core/vision.js';
 import { parseActionText } from '../core/actions.js';
@@ -41,7 +41,7 @@ const ui = {
   panel: null,
 };
 
-let canvas, ctx, wrap, tip, hint, hud, info, mapEl, mapCanvas, mapCtx, torchMenu, emptyEl, sideEl;
+let canvas, ctx, wrap, tip, hint, hud, info, voteEl, mapEl, mapCanvas, mapCtx, torchMenu, emptyEl, sideEl;
 let dirty = true;
 let rev = 0;                        // bumps on every dungeon change (ground cache key)
 let centeredOn = null;              // location the camera was last fitted to
@@ -60,12 +60,13 @@ export function mountDungeon(root) {
   hint = h('div', { class: 'map-hint' });
   hud = h('div', { class: 'dungeon-hud' });
   info = h('div', { class: 'dungeon-info' });
+  voteEl = h('div', { class: 'vote-card dungeon-vote', hidden: true });
   mapCanvas = h('canvas', { width: MAP_SIZE, height: MAP_SIZE });
   mapCtx = mapCanvas.getContext('2d');
   mapEl = h('div', { class: 'dmap', hidden: true }, mapCanvas);
   torchMenu = h('div', { class: 'torch-menu', hidden: true });
   emptyEl = h('div', { class: 'dungeon-empty', hidden: true });
-  wrap = h('div', { class: 'battle-stage dungeon-stage' }, canvas, hud, info, mapEl, torchMenu, emptyEl, tip, hint);
+  wrap = h('div', { class: 'battle-stage dungeon-stage' }, canvas, hud, info, voteEl, mapEl, torchMenu, emptyEl, tip, hint);
   sideEl = h('aside', { class: 'side-panel' });
   root.append(h('div', { class: 'battle-layout' }, wrap, sideEl));
 
@@ -83,6 +84,7 @@ export function mountDungeon(root) {
       if (ui.selected && !drawTokens(shownLoc()).some(t => t.id === ui.selected)) ui.selected = null;
       fitIfMoved();
       renderHud();
+      noticeVote();
       dirty = true;
     }
     if (changed.has('*') || changed.has('dungeon') || changed.has('party') || changed.has('log') || changed.has('meta')) buildSide();
@@ -92,7 +94,7 @@ export function mountDungeon(root) {
     if (op.type === 'dungeon.move' && op.path?.length > 1) fx.animateMove(op.charId ? 'd:' + op.charId : op.tokenId, op.path);
     // Other players' moves reach a player as a sync carrying the path
     if (op.type === 'dungeon.sync' && op.move && op.by !== store.me?.name) fx.animateMove(op.move.id, op.move.path);
-    if (op.type === 'dungeon.travel' || op.type === 'dungeon.setCurrent') { ui.viewLoc = null; ui.selected = null; }
+    if (op.type === 'dungeon.travel' || op.type === 'dungeon.setCurrent' || op.type === 'dungeon.vote') { ui.viewLoc = null; ui.selected = null; }
     dirty = true;
   });
 
@@ -320,6 +322,17 @@ function drawArrows(loc) {
     ctx.strokeStyle = live ? '#ffd6d6' : '#ddd';
     ctx.stroke();
     ctx.restore();
+    const v = dungeon().vote;
+    if (live && v && v.loc === loc.id && v.dir === dir) {
+      ctx.save();
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = '#fff';
+      ctx.font = `${Math.round(L * 0.9)}px sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('🗳', a.x - a.dy * L * 1.5, a.y + a.dx * L * 1.5);   // beside the arrow
+      ctx.restore();
+    }
   }
 }
 
@@ -446,6 +459,7 @@ function renderHud() {
     info.classList.toggle('away', away);
   }
   info.hidden = !loc;
+  renderVote();
   renderEmpty();
 }
 
@@ -518,8 +532,49 @@ async function travel(dir) {
   if (!loc) { send({ type: 'dungeon.travel' }); return; }
   const ex = loc.exits[dir];
   if (!ex) return;
-  if (ex.to === null && !(await confirmDialog('Lead the party out of the dungeon?', 'Leave'))) return;
-  send({ type: 'dungeon.travel', dir });
+  // Players put leaving, and heading somewhere new, to the party; the DM just goes
+  const vote = !isDM() && travelNeedsVote(dungeon(), dir);
+  if (vote && !travelVoters(store.state).includes(store.me?.name)) { toast('Claim a living character in the party to lead it', true); return; }
+  if (ex.to === null && !(await confirmDialog(vote ? 'Propose leaving the dungeon? Everyone has to agree.' : 'Lead the party out of the dungeon?', vote ? 'Propose' : 'Leave'))) return;
+  if (vote) send({ type: 'dungeon.vote', dir });
+  else send({ type: 'dungeon.travel', dir });
+}
+
+// The vote on an exit, floating in the top-right corner for everyone
+function renderVote() {
+  const d = dungeon();
+  const v = d.vote;
+  voteEl.innerHTML = '';
+  voteEl.hidden = !v || v.loc !== d.current;
+  if (voteEl.hidden) return;
+  const me = store.me?.name;
+  const voters = travelVoters(store.state);
+  const online = new Set(store.users.map(u => u.name));
+  const status = n => v.votes[n] === true ? '✅' : v.votes[n] === false ? '❌' : '⏳';
+  const yes = voters.filter(n => v.votes[n] === true).length;
+  const mine = v.votes[me];
+  const where = v.kind === 'out' ? 'Leave the dungeon' : `Head ${DIR_NAME[v.dir]} into the unknown`;
+  const voteOp = o => send({ type: 'dungeon.vote', voteId: v.id, ...o });
+  voteEl.append(...[
+    h('div', { class: 'vote-head' }, h('b', {}, '🗳 ', where, '?'), h('small', { class: 'muted' }, ` proposed by ${v.by}`)),
+    h('div', { class: 'vote-list' }, voters.map(n => h('span', { class: 'vote-who' + (online.has(n) ? ' online' : '') }, status(n), ' ', n))),
+    h('small', { class: 'muted' }, `${yes}/${voters.length} agree — the party goes when everyone does.`),
+    h('div', { class: 'row' }, ...[
+      voters.includes(me) ? h('button', { class: 'btn small good' + (mine === true ? ' active' : ''), disabled: mine === true, onclick: () => voteOp({ agree: true }) }, '👍 Agree') : null,
+      voters.includes(me) ? h('button', { class: 'btn small danger' + (mine === false ? ' active' : ''), disabled: mine === false, onclick: () => voteOp({ agree: false }) }, '👎 Not yet') : null,
+      isDM() ? h('button', { class: 'btn small primary', title: 'Skip the vote', onclick: () => send({ type: 'dungeon.travel', dir: v.dir }) }, 'Go now') : null,
+      isDM() || v.by === me ? h('button', { class: 'btn small', onclick: () => voteOp({ cancel: true }) }, isDM() ? 'Cancel vote' : 'Withdraw') : null,
+    ].filter(Boolean)),
+  ]);
+}
+
+let lastVoteId;   // undefined until the first sync, so loading the page stays quiet
+function noticeVote() {
+  const v = dungeon().vote;
+  if (v && v.id !== lastVoteId && lastVoteId !== undefined && v.by !== store.me?.name) {
+    toast(`🗳 ${v.by} wants to ${v.kind === 'out' ? 'leave the dungeon' : `head ${DIR_NAME[v.dir]} into the unknown`} — vote on the Dungeon tab`);
+  }
+  lastVoteId = v?.id ?? null;
 }
 
 function setHint(text) {
@@ -849,7 +904,7 @@ function explorePanel() {
         t.lit ? h('div', { class: 'torch-bar' }, h('div', { style: { width: pct * 100 + '%' } })) : null),
       controls(id) && d.current ? h('button', { class: 'btn tiny' + (t.lit ? ' active' : ''), onclick: () => toggleTorch(id) }, t.lit ? 'Put out' : 'Light') : null));
   }
-  out.push(h('p', { class: 'hint' }, 'A torch burns for an hour (six turns): bright light 20 ft, dim light 20 ft more. Each trip through a doorway takes one turn.'));
+  out.push(h('p', { class: 'hint' }, 'A torch burns for an hour (six turns): bright light 20 ft, dim light 20 ft more. Each trip through a doorway takes one turn. Leaving the dungeon, or going somewhere nobody has been, needs everyone\'s agreement.'));
 
   if (isDM()) {
     out.push(h('div', { class: 'section-title' }, 'DM'),
