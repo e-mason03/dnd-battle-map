@@ -148,6 +148,27 @@ test('hex travel reveals and logs', () => {
   assert.ok(s.adventure.some(e => e.text.includes('12 mi')));
 });
 
+test('caravan: DM places, moves and removes it; players see it only on revealed hexes', () => {
+  const s = initialState();   // fog on
+  const move = to => op({ type: 'hex.moveCaravan', to });
+  assert.equal(canApply(move([1, 1]), PLAYER, s), 'Only the DM can do that');
+  assert.equal(canApply(move([1, 1]), DM, s), true);
+  applyOp(s, move([3, 3]));
+  assert.deepEqual(s.hex.caravan, [3, 3]);
+  assert.equal(redactState(s).hex.caravan, null, 'hidden under fog');
+  const sent = playerMessages(move([3, 3]), {}, s)[0].op;
+  assert.equal(sent.caravan, null, 'the move does not leak a fogged position');
+  // Revealing the hex shows it, through the same hex update players get
+  const reveal = op({ type: 'hex.paint', hexes: [{ k: '3,3', patch: { revealed: true } }] });
+  applyOp(s, reveal);
+  assert.deepEqual(redactState(s).hex.caravan, [3, 3]);
+  const p = initialState();
+  applyOp(p, playerMessages(reveal, {}, s)[0].op);
+  assert.deepEqual(p.hex.caravan, [3, 3]);
+  applyOp(s, move(null));
+  assert.equal(s.hex.caravan, null);
+});
+
 test('resolveAction sends raw dice; the reducer decides hits against the real AC', () => {
   const actor = { id: 'pc', name: 'A' };
   // A player's view of a monster has no AC or saves — resolveAction must not need them

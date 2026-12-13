@@ -16,7 +16,7 @@ import { escapeHtml } from '../core/util.js';
 
 const ui = {
   cam: { x: 40, y: 40 }, zoom: 1,
-  tool: { mode: 'inspect' },  // inspect | terrain | icon | label | erase | reveal | hide | party | path
+  tool: { mode: 'inspect' },  // inspect | terrain | icon | label | erase | reveal | hide | party | caravan | path
   selected: null,             // hex key
   hover: null,                // [c, r]
   drag: null,
@@ -233,6 +233,8 @@ function draw() {
   if (ui.selected) outline(parseHexKey(ui.selected), '#f5a623', 3);
   if (ui.hover) outline(ui.hover, 'rgba(255,255,255,0.6)', 2);
 
+  drawCaravan(size, party);
+
   if (party) {
     const cen = hexCenter(party[0], party[1], hx.size, hx.orientation);
     const [sx, sy] = toScreen(cen.x + hx.offsetX, cen.y + hx.offsetY);
@@ -275,6 +277,41 @@ function draw() {
     ctx.fillText('🛡️', sx, sy + 1);
   }
 }
+
+// ------------------------------------------------------------
+// Caravan — a DM-placed marker; while it's being dragged it follows the hover
+// ------------------------------------------------------------
+
+const onGrid = (hx, p) => p && p[0] >= 0 && p[1] >= 0 && p[0] < hx.cols && p[1] < hx.rows;
+
+function drawCaravan(size, party) {
+  const hx = store.state.hex;
+  const dragging = ui.drag?.kind === 'caravan';
+  const at = dragging && ui.hover ? ui.hover : hx.caravan;
+  if (!onGrid(hx, at)) return;
+  const cen = hexCenter(at[0], at[1], hx.size, hx.orientation);
+  let [sx, sy] = toScreen(cen.x + hx.offsetX, cen.y + hx.offsetY);
+  const rad = Math.max(7, size * 0.34);
+  // Sharing a hex with the party: tuck the caravan into the corner
+  if (party && party[0] === at[0] && party[1] === at[1]) { sx += size * 0.42; sy += size * 0.38; }
+  ctx.save();
+  if (dragging) ctx.globalAlpha = 0.7;
+  ctx.shadowColor = '#c8a165';
+  ctx.shadowBlur = 12;
+  ctx.fillStyle = '#2a1f14';
+  ctx.beginPath(); ctx.arc(sx, sy, rad, 0, Math.PI * 2); ctx.fill();
+  ctx.shadowBlur = 0;
+  ctx.strokeStyle = '#c8a165';
+  ctx.lineWidth = 2.5;
+  ctx.stroke();
+  ctx.font = `${rad * 1.15}px "Apple Color Emoji","Segoe UI Emoji","Noto Color Emoji",sans-serif`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('🐪', sx, sy + 1);
+  ctx.restore();
+}
+
+const moveCaravan = to => dispatch({ type: 'hex.moveCaravan', to });
 
 // ------------------------------------------------------------
 // Paths — each hex draws its half of every road it's on, from its center
@@ -576,6 +613,17 @@ function bindInput() {
       if (isDM()) moveParty(hx); else proposeTravel(hx);
       return;
     }
+    if (ui.tool.mode === 'caravan' && isDM() && e.button === 0) {
+      moveCaravan(hx);
+      return;
+    }
+    // The DM can drag the caravan to a new hex
+    const cv = store.state.hex.caravan;
+    if (isDM() && e.button === 0 && ui.tool.mode === 'inspect' && cv && cv[0] === hx[0] && cv[1] === hx[1]) {
+      ui.drag = { kind: 'caravan' };
+      ui.hover = hx;
+      return;
+    }
     ui.selected = hexKey(...hx);
     ui.drag = { kind: 'pan', sx: e.clientX, sy: e.clientY, cx: ui.cam.x, cy: ui.cam.y };
     buildSide();
@@ -609,6 +657,12 @@ function bindInput() {
 
   window.addEventListener('mouseup', () => {
     if (['paint', 'path', 'unpath'].includes(ui.drag?.kind)) flush();
+    if (ui.drag?.kind === 'caravan') {
+      const cv = store.state.hex.caravan;
+      if (ui.hover && String(ui.hover) !== String(cv)) moveCaravan(ui.hover);
+      else if (cv) { ui.selected = hexKey(...cv); buildSide(); }   // a click, not a drag
+      dirty = true;
+    }
     ui.drag = null;
   });
 
@@ -643,6 +697,7 @@ function updateTip(x, y, hx) {
     if (d.terrain) html += `<br>${HEX_TERRAINS[d.terrain]?.label || d.terrain}`;
   } else html += '<br><i>Unexplored</i>';
   if (!fogged && d.path?.length) html += '<br><small>🛤 On a path (25% faster travel)</small>';
+  if (String(s.caravan) === String(hx)) html += '<br><small>🐪 The caravan' + (isDM() && ui.tool.mode === 'inspect' ? ' — drag to move' : '') + '</small>';
   if (s.party && (ui.tool.mode === 'party' || !fogged)) {
     const route = routeTo(hx);
     if (route?.steps) {
@@ -690,7 +745,9 @@ function paintPanel() {
       tb('erase', 'Erase', h('div', { class: 'swatch icon' }, '🧽')),
       isDM() ? tb('reveal', 'Reveal', h('div', { class: 'swatch icon' }, '👁')) : null,
       isDM() ? tb('hide', 'Fog', h('div', { class: 'swatch icon' }, '🌫')) : null,
-      isDM() ? tb('party', 'Move party', h('div', { class: 'swatch icon' }, '🛡️')) : null),
+      isDM() ? tb('party', 'Move party', h('div', { class: 'swatch icon' }, '🛡️')) : null,
+      isDM() ? tb('caravan', 'Caravan', h('div', { class: 'swatch icon' }, '🐪')) : null),
+    isDM() && t.mode === 'caravan' ? caravanHint() : null,
     isDM() ? h('div', { class: 'section-title' }, 'Paths') : null,
     isDM() ? h('div', { class: 'grid-3' }, tb('path', 'Road / trail', h('div', { class: 'swatch icon' }, '🛤'))) : null,
     isDM() && t.mode === 'path' ? h('p', { class: 'hint' }, `Drag across hexes to lay a path · right-drag to remove. Travel along a path is ${Math.round((PATH_SPEED - 1) * 100)}% faster. Paths sit over terrain and under icons.`) : null,
@@ -769,13 +826,14 @@ function inspectPanel() {
     h('div', { class: 'inspect-card' },
       h('div', { class: 'inspect-head' },
         h('span', { class: 'big-icon' }, HEX_ICONS[d.icon] || '⬡'),
-        h('div', { class: 'grow' }, h('b', {}, d.label || `Hex ${hexLabel(c, r)}`), h('small', {}, fogged ? 'Unexplored' : (HEX_TERRAINS[d.terrain]?.label || 'Unpainted') + (d.path?.length ? ' · 🛤 path' : ''))),
+        h('div', { class: 'grow' }, h('b', {}, d.label || `Hex ${hexLabel(c, r)}`), h('small', {}, fogged ? 'Unexplored' : (HEX_TERRAINS[d.terrain]?.label || 'Unpainted') + (d.path?.length ? ' · 🛤 path' : '') + (String(hx.caravan) === k ? ' · 🐪 caravan' : ''))),
         h('button', { class: 'icon-btn', onclick: () => { ui.selected = null; buildSide(); dirty = true; } }, '✕')),
       !fogged && d.note ? h('p', { class: 'note' }, d.note) : null,
       isDM() && d.dmNote ? h('p', { class: 'note dm' }, '🔒 ', d.dmNote) : null,
       h('div', { class: 'row' },
         canEdit() ? h('button', { class: 'btn small', onclick: () => editHex(k) }, 'Edit hex') : null,
         isDM() ? h('button', { class: 'btn small', onclick: () => moveParty([c, r]) }, 'Move party here') : null,
+        isDM() && String(hx.caravan) !== String([c, r]) ? h('button', { class: 'btn small', onclick: () => moveCaravan([c, r]) }, '🐪 Caravan here') : null,
         hx.party ? h('button', { class: 'btn small', onclick: () => proposeTravel([c, r]), title: 'Every player has to agree before the party sets off' }, isDM() ? '🗳 Put to a vote' : '🗳 Propose travel here') : null)),
   ];
   return out;
@@ -804,6 +862,8 @@ function editHex(k) {
   });
 }
 
+const caravanHint = () => h('p', { class: 'hint' }, 'Click a hex to place or move the caravan. You can also drag it with Inspect. Players see it once its hex is revealed. Esc to stop.');
+
 function travelPanel() {
   const hx = store.state.hex;
   const recent = store.state.adventure.filter(e => e.icon === 'boot' || e.icon === 'sun').slice(-12).reverse();
@@ -823,6 +883,11 @@ function travelPanel() {
         if (note !== null) dispatch({ type: 'hex.advanceDay', n: 1, note: note.trim() });
       } }, '☀ Next day')) : null,
     isDM() && ui.tool.mode === 'party' ? h('p', { class: 'hint' }, 'Click a hex to move the party there. They take the quickest route — paths are 25% faster. Esc to stop.') : null,
+    hx.caravan ? h('p', {}, '🐪 Caravan: ', h('b', {}, hx.hexes[hexKey(...hx.caravan)]?.label || `Hex ${hexLabel(...hx.caravan)}`)) : null,
+    isDM() ? h('div', { class: 'row' },
+      h('button', { class: 'btn' + (ui.tool.mode === 'caravan' ? ' active' : ''), onclick: () => setTool(ui.tool.mode === 'caravan' ? { mode: 'inspect' } : { mode: 'caravan' }) }, hx.caravan ? '🐪 Move caravan' : '🐪 Place caravan'),
+      hx.caravan ? h('button', { class: 'btn danger', onclick: () => moveCaravan(null) }, 'Remove caravan') : null) : null,
+    isDM() && ui.tool.mode === 'caravan' ? caravanHint() : null,
     h('div', { class: 'section-title' }, 'Recent travel'),
     recent.length ? h('div', { class: 'list' }, recent.map(e => h('div', { class: 'log-line' }, h('span', { class: 'ic' }, e.icon === 'sun' ? '☀' : '🥾'),
       h('div', { class: 'grow' }, h('div', {}, e.title), e.text ? h('small', {}, e.text) : null, h('small', {}, ' · ' + timeAgo(e.ts))))))
