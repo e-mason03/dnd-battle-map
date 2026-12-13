@@ -458,7 +458,7 @@ export function placeTokenFromTemplate(tpl, c, r) {
 // Log tab
 // ------------------------------------------------------------
 
-const LOG_ICON = { attack: '⚔', heal: '✚', death: '☠', combat: '⏱', roll: '🎲', note: '✎', travel: '🥾', conc: '🔮' };
+const LOG_ICON = { attack: '⚔', heal: '✚', death: '☠', combat: '⏱', roll: '🎲', note: '✎', travel: '🥾', conc: '🔮', torch: '🔥' };
 
 function logTab() {
   const entries = store.state.log.slice(-150);

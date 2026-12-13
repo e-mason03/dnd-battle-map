@@ -8,11 +8,12 @@ import { h, $, $$, toast, openModal, field } from './ui/dom.js';
 import { mountDice } from './ui/dice.js';
 import { mountBattle, showBattle } from './views/battle.js';
 import { mountHex, showHex } from './views/hex.js';
+import { mountDungeon, showDungeon } from './views/dungeon.js';
 import { mountParty } from './views/party.js';
 import { mountJournal } from './views/journal.js';
 import { mountStats } from './views/stats.js';
 
-const VIEWS = ['battle', 'hex', 'party', 'journal', 'stats'];
+const VIEWS = ['battle', 'dungeon', 'hex', 'party', 'journal', 'stats'];
 let current = 'battle';
 
 // ------------------------------------------------------------
@@ -92,6 +93,7 @@ function showView(name) {
   for (const v of VIEWS) $('#view-' + v).hidden = v !== name;
   $$('.nav-btn').forEach(b => b.classList.toggle('active', b.dataset.view === name));
   showBattle(name === 'battle');
+  showDungeon(name === 'dungeon');
   showHex(name === 'hex');
   document.body.dataset.view = name;
   if (location.hash !== '#' + name) history.replaceState(null, '', location.search + '#' + name);
@@ -151,6 +153,7 @@ function initShell() {
   window.addEventListener('hashchange', () => showView(location.hash.slice(1)));
 
   mountBattle($('#view-battle'));
+  mountDungeon($('#view-dungeon'));
   mountHex($('#view-hex'));
   mountParty($('#view-party'));
   mountJournal($('#view-journal'));
