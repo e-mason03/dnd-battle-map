@@ -168,7 +168,8 @@ Dungeon ops reach players as the room's redacted result (`dungeon.sync` or the s
 as the op itself. Remembered cells show the room as last seen, without its creatures.
 *Build* (DM): new entrance rooms, exits (new room / hallway, an existing location with a free
 opposite wall, or out of the dungeon), doorway positions, walls / terrain / features, light,
-notes, map position, reveal / forget, and monsters. *Fight here* copies the current location,
+notes, map position, reveal / forget, and monsters (the battle map's whole monster list,
+`MONSTER_TOKENS`, and its ＋ Custom stat-block dialog). *Fight here* copies the current location,
 the party (lit torches as 20 ft light) and its monsters onto the Battle tab with dynamic lighting.
 *Built-in dungeons* (`maps/dungeons.js`, drawn as text and built by running the dungeon ops):
 The Sunken Crypt, seven locations with traps, lit and magically dark areas, water, and hidden

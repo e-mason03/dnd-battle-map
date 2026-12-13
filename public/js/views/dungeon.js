@@ -19,7 +19,7 @@ import { uid, escapeHtml } from '../core/util.js';
 import { h, $, toast, openModal, confirmDialog, field } from '../ui/dom.js';
 import { drawScene, colLabel } from './battleRender.js';
 import { reachable, buildPath, cellKey } from './pathing.js';
-import { logLine } from './battlePanels.js';
+import { logLine, openCustomMonster } from './battlePanels.js';
 import * as fx from './fx.js';
 import { PRESET_DUNGEONS, presetDungeonOp } from '../maps/dungeons.js';
 
@@ -664,7 +664,7 @@ function bindInput() {
     }
     if (ui.tool.mode === 'paint') { ui.drag = { kind: 'paint' }; paintAt(loc, c, r, false); return; }
     if (ui.tool.mode === 'place') {
-      if (inLoc(loc, c, r)) placeMonster(loc, ui.tool.monster, c, r);
+      if (inLoc(loc, c, r)) placeMonster(loc, ui.tool, c, r);
       if (!e.shiftKey) setTool({ mode: 'select' });
       return;
     }
@@ -820,14 +820,20 @@ function afterViewChange() {
   buildSide();
 }
 
-function placeMonster(loc, type, c, r) {
-  const m = MONSTER_TOKENS.find(x => x.type === type) || MONSTER_TOKENS[0];
-  const same = Object.values(dungeon().tokens).filter(t => t.loc === loc.id && t.type === m.type).length;
+// tool: { monster: a MONSTER_TOKENS type } or { custom: a stat block from the custom-monster dialog }
+function placeMonster(loc, tool, c, r) {
+  const m = tool.custom || MONSTER_TOKENS.find(x => x.type === tool.monster) || MONSTER_TOKENS[0];
+  // Number copies in this location: "Ghoul", "Ghoul 2", "Ghoul 3"…
+  const base = (m.name || m.label).replace(/\s+\d+$/, '');
+  const isCopy = n => n === base || (n?.startsWith(base + ' ') && /^\d+$/.test(n.slice(base.length + 1)));
+  const same = Object.values(dungeon().tokens).filter(t => t.loc === loc.id && isCopy(t.name)).length;
+  const size = m.size || 1;
+  if (c + size > loc.width || r + size > loc.height) { toast("Doesn't fit there", true); return; }
   dispatch({
     type: 'dungeon.addToken', token: {
-      id: 'dm-' + uid(8), loc: loc.id, type: m.type, name: same ? `${m.label} ${same + 1}` : m.label, col: c, row: r, size: m.size || 1,
-      color: m.color, hp: m.hp, maxHp: m.hp, ac: m.ac, speed: m.speed || 30, initBonus: m.initBonus ?? 1, side: 'enemy', darkvision: m.darkvision || 0,
-      actions: parseActionText(m.actions), saves: { ...(m.saves || {}) }, conditions: [], hidden: ui.placeHidden,
+      id: 'dm-' + uid(8), loc: loc.id, type: m.type, name: same ? `${base} ${same + 1}` : base, col: c, row: r, size: m.size || 1,
+      color: m.color, hp: m.hp, maxHp: m.hp, ac: m.ac, speed: m.speed ?? 30, initBonus: m.initBonus ?? 1, side: m.side || 'enemy', darkvision: m.darkvision || 0,
+      actions: parseActionText(m.actions), saves: { ...(m.saves || {}) }, conditions: [], hidden: tool.custom ? !!m.hidden : ui.placeHidden,
       ...(m.attacksPerAction > 1 && { attacksPerAction: m.attacksPerAction }), ...(m.art && { art: m.art }),
     },
   });
@@ -970,12 +976,19 @@ function buildPanel() {
       ...Object.entries(FEATURES).map(([k, f]) => tb(f.label, h('div', { class: 'swatch icon' }, f.icon), 'feature', k, f.light ? `${f.label} — sheds light` : f.label))),
     h('p', { class: 'hint' }, 'Right-drag erases. Torch and Fire features light the room; doors block sight.'));
 
-  const monster = h('select', {}, MONSTER_TOKENS.map(m => h('option', { value: m.type, selected: t.monster === m.type }, m.label)));
+  // The same monsters as the battle map's builder, plus a custom stat block
   const monsters = Object.values(d.tokens).filter(x => x.loc === loc.id);
-  out.push(h('div', { class: 'section-title' }, 'Monsters'),
-    h('div', { class: 'row' }, monster,
-      h('button', { class: 'btn' + (t.mode === 'place' ? ' active' : ''), onclick: () => setTool(t.mode === 'place' ? { mode: 'select' } : { mode: 'place', monster: monster.value }) }, 'Place')),
+  const placing = type => t.mode === 'place' && t.monster === type;
+  out.push(h('div', { class: 'section-title row-title' }, 'Monsters',
+      h('button', {
+        class: 'btn tiny' + (t.mode === 'place' && t.custom ? ' active' : ''), title: 'Make a monster with your own stats and place it',
+        onclick: () => openCustomMonster({ hidden: ui.placeHidden, onPlace: custom => setTool({ mode: 'place', custom }) }),
+      }, '＋ Custom')),
     h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: ui.placeHidden, onchange: e => { ui.placeHidden = e.target.checked; } }), 'Place hidden'),
+    h('div', { class: 'grid-3' }, MONSTER_TOKENS.map(m => h('button', {
+      class: 'tool-btn' + (placing(m.type) ? ' selected' : ''), title: `${m.label} — ${m.hp} HP, AC ${m.ac}`,
+      onclick: () => setTool(placing(m.type) ? { mode: 'select' } : { mode: 'place', monster: m.type }),
+    }, h('div', { class: 'token-circle', style: { background: m.color } }, m.abbr), h('span', {}, m.label)))),
     monsters.length ? h('div', { class: 'list' }, monsters.map(m => h('div', { class: 'roster-row compact' + (ui.selected === m.id ? ' selected' : '') },
       h('span', { class: 'grow', onclick: () => { ui.selected = m.id; dirty = true; buildSide(); } }, m.name, ' ', h('small', {}, `${colLabel(m.col)}${m.row + 1}${m.hidden ? ' · hidden' : ''}`)),
       h('button', { class: 'icon-btn', title: m.hidden ? 'Show to players' : 'Hide from players', onclick: () => dispatch({ type: 'dungeon.updateToken', id: m.id, patch: { hidden: !m.hidden } }) }, m.hidden ? '🙈' : '👁'),

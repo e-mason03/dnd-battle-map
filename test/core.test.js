@@ -944,6 +944,25 @@ test('Young Basilisk template (OotA stat block) shares the Basilisk portrait', a
   assert.equal(monsterArt({ name: 'Young Basilisk 2', art: y.art }).url, 'img/monsters/basilisk.jpg');
 });
 
+test('Skeleton Archer template (Monstershuffler stat block) uses its portrait', async () => {
+  const { monsterArt } = await import('../public/js/constants.js');
+  const a = MONSTER_TOKENS.find(m => m.type === 'skeleton-archer');
+  assert.deepEqual([a.label, a.hp, a.ac, a.speed, a.darkvision, a.initBonus, a.attacksPerAction, a.saves.dex], ['Skeleton Archer', 19, 15, 30, 60, 3, 2, 3]);
+  const [bow, sword] = parseActionText(a.actions);
+  assert.deepEqual([bow.kind, bow.bonus, bow.damage, bow.dmgType, bow.range], ['ranged', 5, '1d8+3', 'piercing', 150]);
+  assert.deepEqual([sword.kind, sword.bonus, sword.damage, sword.range], ['melee', 5, '1d6+3', 5]);
+  assert.deepEqual(monsterArt({ name: 'Skeleton Archer 3' }), { url: 'img/monsters/skeleton-archer.jpg', scene: true });
+});
+
+test('Gelatinous Cube template (2014 Basic Rules stat block)', () => {
+  const g = MONSTER_TOKENS.find(m => m.type === 'gelatinous-cube');
+  assert.deepEqual([g.label, g.hp, g.ac, g.speed, g.size, g.initBonus, g.saves.con], ['Gelatinous Cube', 84, 6, 15, 2, -4, 5]);
+  const [pod, engulf, digest] = parseActionText(g.actions);
+  assert.deepEqual([pod.bonus, pod.damage, pod.dmgType, pod.range], [4, '3d6', 'acid', 5]);
+  assert.deepEqual([engulf.save, engulf.dc, engulf.damage, engulf.half, engulf.conds], ['dex', 12, '3d6', false, ['restrained']]);
+  assert.deepEqual([digest.kind, digest.damage, digest.cost], ['auto', '6d6', 'bonus']);
+});
+
 test('built-in maps: Basilisk Oasis (desert) and Wyvern\'s Perch (badlands) are playable', () => {
   const BLOCKING = ['boulder', 'pillar', 'tree', 'statue'];
   const check = (name, expect) => {

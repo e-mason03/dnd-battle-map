@@ -299,7 +299,7 @@ function tokensTab() {
   if (canEdit()) {
     const placingCustom = ui.tool.mode === 'place' && !!ui.tool.template.custom;
     out.push(h('div', { class: 'section-title row-title' }, 'Monsters',
-        h('button', { class: 'btn tiny' + (placingCustom ? ' active' : ''), onclick: openCustomMonster, title: 'Make a monster with your own stats and place it' }, '＋ Custom')),
+        h('button', { class: 'btn tiny' + (placingCustom ? ' active' : ''), onclick: () => openCustomMonster(), title: 'Make a monster with your own stats and place it' }, '＋ Custom')),
       isDM() ? h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: placeHidden, onchange: e => { placeHidden = e.target.checked; } }), 'Place hidden (only you see them)') : null,
       h('div', { class: 'grid-3' }, MONSTER_TOKENS.map(m =>
         toolBtn(m.label, h('div', { class: 'token-circle', style: { background: m.color } }, m.abbr),
@@ -337,10 +337,11 @@ const templateSize = m => m.size ?? (m.type === 'dragon' || m.type === 'giant' |
 
 let lastCustom = null;   // the modal reopens with your last monster
 
-function openCustomMonster() {
+// Also used by the Dungeon tab's builder, which places it its own way (onPlace)
+export function openCustomMonster({ hidden = placeHidden, onPlace = custom => setTool({ mode: 'place', template: { custom, name: custom.name } }) } = {}) {
   const fromTemplate = m => ({
     type: m.type, name: m.label, hp: m.hp, ac: m.ac, speed: m.speed || 30, size: templateSize(m), initBonus: m.initBonus ?? 1,
-    darkvision: m.darkvision || 0, color: m.color, side: 'enemy', saves: { ...(m.saves || {}) }, actions: m.actions || '', hidden: placeHidden,
+    darkvision: m.darkvision || 0, color: m.color, side: 'enemy', saves: { ...(m.saves || {}) }, actions: m.actions || '', hidden,
   });
   const v = lastCustom || fromTemplate(MONSTER_TOKENS.find(m => m.type === 'humanoid') || MONSTER_TOKENS[0]);
   const num = (val, attrs = {}) => h('input', { type: 'number', value: val ?? 0, ...attrs });
@@ -388,7 +389,7 @@ function openCustomMonster() {
           size: +f.size.value, initBonus: +f.initBonus.value | 0, darkvision: Math.max(0, +f.darkvision.value | 0), color: f.color.value,
           side: f.side.value, saves: Object.fromEntries(ABILITIES.map((k, i) => [k, +saves[i].value | 0])), actions: f.actions.value, hidden: f.hidden.checked,
         };
-        setTool({ mode: 'place', template: { custom: lastCustom, name } });
+        onPlace(lastCustom);
       },
     }],
   });
