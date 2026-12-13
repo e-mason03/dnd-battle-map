@@ -21,6 +21,7 @@ import { drawScene, colLabel } from './battleRender.js';
 import { reachable, buildPath, cellKey } from './pathing.js';
 import { logLine } from './battlePanels.js';
 import * as fx from './fx.js';
+import { PRESET_DUNGEONS, presetDungeonOp } from '../maps/dungeons.js';
 
 const BASE_CELL = 44;
 const MAP_SIZE = 230;               // the round dungeon map, px
@@ -457,8 +458,9 @@ function renderEmpty() {
   const count = Object.keys(d.locations).length;
   if (!count) {
     emptyEl.append(h('div', { class: 'sigil' }, '🕳️'), h('p', {}, isDM()
-      ? 'No dungeon yet. Build the first room in the Build tab.'
+      ? 'No dungeon yet. Build the first room in the Build tab, or load a ready-made one.'
       : 'The DM hasn\'t built a dungeon yet.'));
+    if (isDM()) emptyEl.append(...PRESET_DUNGEONS.map(p => h('button', { class: 'btn primary', onclick: () => loadPreset(p) }, `Load ${p.name}`)));
     return;
   }
   const canLead = isDM() || myChars().some(ch => !(ch.conditions || []).includes('dead'));
@@ -880,7 +882,11 @@ function buildPanel() {
   }
   if (!list.childNodes.length) list.append(h('p', { class: 'hint' }, 'Start with a room that has a way in from outside, then add exits to grow the dungeon.'));
   out.push(list);
-  if (!loc) return out;
+  const presets = [h('div', { class: 'section-title' }, 'Built-in dungeons'),
+    ...PRESET_DUNGEONS.map(p => h('div', { class: 'list-row' },
+      h('div', { class: 'grow' }, h('div', {}, p.name), h('small', { class: 'muted' }, p.description)),
+      h('button', { class: 'btn small', onclick: () => loadPreset(p) }, 'Load')))];
+  if (!loc) return [...out, ...presets];
 
   out.push(h('div', { class: 'section-title' }, `Editing: ${loc.name}`),
     h('div', { class: 'row' },
@@ -889,7 +895,7 @@ function buildPanel() {
         Object.entries(LOCATION_KINDS).map(([k, v]) => h('option', { value: k, selected: loc.kind === k }, v))))),
     field('Light', h('select', { onchange: e => updateLoc(loc, { ambient: e.target.value }) },
       Object.entries(DUNGEON_AMBIENT).map(([k, v]) => h('option', { value: k, selected: loc.ambient === k }, v)))),
-    field('DM notes', h('textarea', { rows: 3, value: loc.notes || '', placeholder: 'Only you see these', onchange: e => updateLoc(loc, { notes: e.target.value }) })),
+    field('DM notes', Object.assign(h('textarea', { rows: 3, placeholder: 'Only you see these', onchange: e => updateLoc(loc, { notes: e.target.value }) }), { value: loc.notes || '' })),
     h('small', { class: 'hint' }, `${loc.width} × ${loc.height} squares (${(loc.width - 2) * 5} × ${(loc.height - 2) * 5} ft inside the walls)`));
 
   out.push(h('div', { class: 'section-title' }, 'Exits'), ...DIRS.map(dir => exitRow(loc, dir)),
@@ -931,7 +937,16 @@ function buildPanel() {
       h('button', { class: 'btn small', onclick: () => dispatch({ type: 'dungeon.reveal', loc: loc.id, all: false }) }, 'Forget all'),
       h('button', { class: 'btn small danger', disabled: loc.id === d.current, title: loc.id === d.current ? 'The party is here' : '', onclick: () => removeLocation(loc) }, 'Remove')),
     h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: ui.preview, onchange: e => { ui.preview = e.target.checked; view = null; dirty = true; } }), 'Preview as players see it'));
-  return out;
+  return [...out, ...presets];
+}
+
+async function loadPreset(p) {
+  if (Object.keys(dungeon().locations).length
+    && !(await confirmDialog(`Load "${p.name}"? The current dungeon, its monsters and what the party has explored are replaced, and the clock restarts.`, 'Load', true))) return;
+  dispatch(presetDungeonOp(p));
+  ui.viewLoc = null;
+  afterViewChange();
+  toast(`${p.name} loaded: the party is at the entrance`);
 }
 
 const updateLoc = (loc, patch) => dispatch({ type: 'dungeon.updateLocation', loc: loc.id, patch });

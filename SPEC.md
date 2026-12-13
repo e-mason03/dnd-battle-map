@@ -164,6 +164,10 @@ as the op itself. Remembered cells show the room as last seen, without its creat
 opposite wall, or out of the dungeon), doorway positions, walls / terrain / features, light,
 notes, map position, reveal / forget, and monsters. *Fight here* copies the current location,
 the party (lit torches as 20 ft light) and its monsters onto the Battle tab with dynamic lighting.
+*Built-in dungeons* (`maps/dungeons.js`, drawn as text and built by running the dungeon ops):
+The Sunken Crypt, seven locations with traps, lit and magically dark areas, water, and hidden
+and visible monsters. Loading one (`dungeon.load`, DM only) replaces the dungeon, restarts the
+clock and puts the party at its entrance; characters keep their torches.
 
 **Party** — import from D&D Beyond by character link (fetched through the room; the
 sheet must be Public) or by uploading/pasting the v5 character JSON; re-sync keeps

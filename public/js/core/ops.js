@@ -305,7 +305,7 @@ const TOUCHES = {
   'dungeon.setCurrent': ['dungeon', 'log', 'adventure'], 'dungeon.travel': ['dungeon', 'log', 'adventure'],
   'dungeon.move': ['dungeon'], 'dungeon.torch': ['dungeon', 'party', 'log'], 'dungeon.advance': ['dungeon', 'log'],
   'dungeon.addToken': ['dungeon'], 'dungeon.updateToken': ['dungeon'], 'dungeon.removeToken': ['dungeon'],
-  'dungeon.sync': ['dungeon'],
+  'dungeon.sync': ['dungeon'], 'dungeon.load': ['dungeon', 'log'],
 };
 
 export const touchedSections = op => TOUCHES[op.type] || [];
@@ -320,7 +320,7 @@ const DM_ONLY = new Set([
   'room.settings', 'encounter.update', 'encounter.remove', 'party.removeChar',
   'dungeon.addLocation', 'dungeon.updateLocation', 'dungeon.removeLocation', 'dungeon.setExit', 'dungeon.paint',
   'dungeon.reveal', 'dungeon.setCurrent', 'dungeon.advance', 'dungeon.addToken', 'dungeon.updateToken',
-  'dungeon.removeToken', 'dungeon.sync',
+  'dungeon.removeToken', 'dungeon.sync', 'dungeon.load',
 ]);
 const EDITOR_OPS = new Set(['battle.paint', 'battle.setMap', 'battle.setBg', 'hex.paint', 'hex.setHex']);
 const OPEN_OPS = new Set(['log.add', 'dice.roll', 'adventure.add']);
@@ -1309,6 +1309,19 @@ const REDUCERS = {
   },
   'dungeon.removeToken'(s, op) { delete s.dungeon.tokens[op.id]; },
 
+  // Replace the whole dungeon (a built-in one: op.dungeon { locations, tokens,
+  // start }). The clock restarts; characters keep their torches. The party
+  // stands at the start location's way in from outside.
+  'dungeon.load'(s, op) {
+    const src = op.dungeon;
+    if (!src?.locations || typeof src.locations !== 'object') return;
+    const d = s.dungeon = { ...emptyDungeon(), locations: src.locations, tokens: src.tokens || {}, torches: s.dungeon.torches };
+    const start = d.locations[src.start] || Object.values(d.locations)[0];
+    if (!start) return;
+    enterLocation(s, start, arrivalCell(start, DIRS.find(k => start.exits[k]?.to === null)));
+    pushLog(s, op, { kind: 'travel', text: `The party stands at the entrance of ${String(op.name || 'the dungeon').slice(0, 80)}: ${start.name}.` });
+  },
+
   // Room → players: the redacted view of the locations named in op.dungeon
   // (others are kept), plus the party's positions, torches and vision
   'dungeon.sync'(s, op) {
@@ -1622,7 +1635,7 @@ export function playerMessages(op, before, state) {
     // (it may carry cells they haven't seen). Moves and torches change just
     // the current location; the rest can change which locations they know.
     case 'dungeon.addLocation': case 'dungeon.removeLocation': case 'dungeon.setExit':
-    case 'dungeon.setCurrent': case 'dungeon.travel':
+    case 'dungeon.setCurrent': case 'dungeon.travel': case 'dungeon.load':
       return [section('dungeon'), ...newEntries(op, state)];
     case 'dungeon.move': case 'dungeon.torch': case 'dungeon.advance': case 'dungeon.paint': case 'dungeon.reveal':
     case 'dungeon.updateLocation': case 'dungeon.addToken': case 'dungeon.updateToken': case 'dungeon.removeToken': {

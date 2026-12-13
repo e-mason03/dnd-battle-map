@@ -1244,3 +1244,45 @@ test('dungeon: players see only what the party has seen, and monsters only while
   applyOp(local, op({ type: 'dungeon.move', charId: 'c1', path: [local.dungeon.pos.c1, [local.dungeon.pos.c1[0] + 1, 2]] }, 'Pat'));
   assert.equal(local.dungeon.locations.r1.seen, seenBefore);
 });
+
+test('built-in dungeon: The Sunken Crypt loads, links up, and can be walked end to end', async () => {
+  const { PRESET_DUNGEONS, presetDungeonOp } = await import('../public/js/maps/dungeons.js');
+  const s = dungeonParty();
+  const load = presetDungeonOp(PRESET_DUNGEONS[0]);
+  assert.notEqual(canApply(load, PLAYER, s), true, 'only the DM loads dungeons');
+  applyOp(s, op(load));
+  const d = s.dungeon;
+  const locs = Object.values(d.locations);
+  assert.equal(locs.length, 7);
+  assert.equal(d.current, 'stairs');
+  assert.equal(d.turn, 0);
+  assert.ok(d.locations.stairs.exits.s.to === null, 'a way in from outside');
+  assert.match(d.locations.guard.notes, /goblins/);
+  assert.equal(redactState(s).dungeon.locations.stairs.notes, undefined);
+  // Every location has 1–4 exits; each pairs up with the other side; none overlap on the map
+  for (const loc of locs) {
+    const exits = Object.entries(loc.exits);
+    assert.ok(exits.length >= 1 && exits.length <= 4, loc.name);
+    for (const [dir, ex] of exits) {
+      if (ex.to === null) continue;
+      const back = { n: 's', s: 'n', e: 'w', w: 'e' }[dir];
+      assert.equal(d.locations[ex.to].exits[back].to, loc.id, `${loc.name} ${dir}`);
+    }
+  }
+  for (const a of locs) for (const b of locs) {
+    if (a === b) continue;
+    const apart = a.gx + a.width <= b.gx || b.gx + b.width <= a.gx || a.gy + a.height <= b.gy || b.gy + b.height <= a.gy;
+    assert.ok(apart, `${a.name} overlaps ${b.name}`);
+  }
+  assert.equal(Object.values(d.tokens).length, 9);
+  assert.ok(Object.values(d.tokens).every(t => d.locations[t.loc]));
+  // Walk it: stairs → hall → corridor → shrine, and back out to the flooded chamber
+  for (const [dir, where] of [['n', 'hall'], ['n', 'corridor'], ['n', 'shrine'], ['s', 'corridor'], ['s', 'hall'], ['e', 'passage'], ['e', 'flooded'], ['w', 'passage'], ['w', 'hall'], ['w', 'guard']]) {
+    applyOp(s, op({ type: 'dungeon.travel', dir }, 'Pat'));
+    assert.equal(s.dungeon.current, where, `${dir} → ${where}`);
+  }
+  assert.equal(s.dungeon.turn, 10);
+  // The guard room's sconces light it: seen as soon as the party walks in
+  assert.ok([...s.dungeon.locations.guard.seen].filter(x => x === '1').length > 30);
+  assert.equal(redactState(s).dungeon.tokens['pre-guard-3'], undefined, 'the hidden goblin boss stays hidden');
+});
