@@ -6,7 +6,7 @@ import { initialState, applyOp, canApply, redactState, playerMessages, inspectBe
 import { parseDice, roll } from '../public/js/core/dice.js';
 import { hexDistance, hexNeighbors, hexCenter, pixelToHex } from '../public/js/core/hexmath.js';
 import { parseActionLine, actionToLine, resolveAction, parseActionText } from '../public/js/core/actions.js';
-import { parseDdbCharacter, extractDdbId } from '../public/js/core/ddb.js';
+import { parseDdbCharacter, extractDdbId, targetsFromDescription } from '../public/js/core/ddb.js';
 
 const DM = { name: 'Dee', role: 'dm' };
 const PLAYER = { name: 'Pat', role: 'player' };
@@ -253,6 +253,22 @@ test('D&D Beyond import derives the numbers a sheet shows', () => {
   assert.equal(flame.kind, 'save'); assert.equal(flame.save, 'dex'); assert.equal(flame.dc, 13); assert.equal(flame.half, false);
   assert.equal(extractDdbId('https://www.dndbeyond.com/characters/98765432/abc'), '98765432');
   assert.throws(() => parseDdbCharacter({ hello: 1 }));
+});
+
+test('D&D Beyond import reads multi-target spells from their description', () => {
+  const raw = structuredClone(DDB);
+  raw.data.spells.race = [{ definition: { name: 'Comet Shards', level: 1, requiresAttackRoll: true, range: { origin: 'Ranged', rangeValue: 90 },
+    description: '<p>You hurl three blazing comet shards at creatures you can see within range.</p><p><strong><em>At Higher Levels.</em></strong> When you cast this spell using a spell slot of 2nd level or higher, you create one more comet for each slot level above 1st.</p>',
+    modifiers: [{ type: 'damage', subType: 'fire', die: { diceCount: 2, diceValue: 6 } }], activation: { activationType: 1 } } }];
+  const comet = parseDdbCharacter(raw).actions.find(a => a.name === 'Comet Shards');
+  assert.deepEqual([comet.kind, comet.targets, comet.upcast], ['spell', 3, { targets: 1 }]);
+  assert.equal(upcastAction(comet, 3).targets, 5, 'two more comets from a 3rd-level slot');
+
+  assert.deepEqual(targetsFromDescription('You create three glowing darts of magical force. ... the spell creates one more dart for each slot level above 1st.'), { targets: 3, upcast: { targets: 1 } });
+  assert.deepEqual(targetsFromDescription('You create three rays of fire. ... you create one additional ray for each slot level above 2nd.'), { targets: 3, upcast: { targets: 1 } });
+  assert.deepEqual(targetsFromDescription('A bolt strikes a creature. You can target one additional creature for each spell slot level above 1st.'), { targets: 1, upcast: { targets: 1 } });
+  assert.equal(targetsFromDescription('The damage increases by 1d6 for each slot level above 3rd.'), null);
+  assert.equal(targetsFromDescription(undefined), null);
 });
 
 test('inventory: add, use, give, stash and permissions', () => {

@@ -120,7 +120,9 @@ N ft), `cond:<name>`
 (applies that condition on a hit, a failed save, or to every target of an `auto`
 effect; repeatable, any name — e.g. `cond:prone`, `cond:outlined`), `loh` (heals from the
 Lay on Hands pool; the amount is chosen when used). D&D Beyond
-imports fill in shapes, concentration, upcasting and darkvision.
+imports fill in shapes, concentration, upcasting and darkvision. Spells with several
+shots (darts, rays, comets…) get their count and `up:target` from the description
+("three … comets", "one more comet for each slot level above 1st").
 
 **Hexcrawl** — flat/pointy hex grid, terrain + icon + label painting, per-hex public
 and DM notes, map-image upload with size/offset/scale alignment, fog of war, party
