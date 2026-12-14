@@ -309,6 +309,21 @@ const UPCAST_DICE = {
 
 const AOE_SHAPE = { cone: 'cone', line: 'line', cube: 'cube' };
 
+// Multi-target spells the table above doesn't know (homebrew, newer books),
+// read from the description: "...one more comet for each slot level above
+// 1st" adds a target per level, and "three ... comets" earlier sets the count
+const NUM_WORDS = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10 };
+export function targetsFromDescription(html) {
+  const text = String(html || '').replace(/<[^>]+>/g, ' ').replace(/&nbsp;/g, ' ').replace(/\s+/g, ' ');
+  const up = text.match(/\b(?:one|an?)\s+(?:more|additional|extra)\s+([a-z]+?)s?\b[^.]{0,40}?\bfor each (?:spell )?slot level above/i);
+  if (!up) return null;
+  const noun = up[1].toLowerCase();
+  const before = text.slice(0, up.index);
+  const count = before.match(new RegExp(`\\b(${Object.keys(NUM_WORDS).join('|')}|\\d+)\\s+(?:[a-z-]+\\s+){0,3}?${noun}s?\\b`, 'i'));
+  const n = count ? (NUM_WORDS[count[1].toLowerCase()] || parseInt(count[1], 10)) : 1;
+  return { targets: Math.max(1, Math.min(n, 20)), upcast: { targets: 1 } };
+}
+
 // Extra dice per slot level from the sheet: the damage/heal modifier's
 // "at higher levels" entry, else the spell's own, else the table above
 function upcastOf(def, m) {
@@ -346,7 +361,7 @@ function spellActions(d, classes, info, charLevel) {
     seen.add(def.name);
 
     const c = cast || { dc: info.dc ?? 13, attack: info.attack ?? 5, castMod: info.castMod || 0 };
-    const special = SPECIAL_SPELLS[def.name.toLowerCase()]?.(charLevel) || {};
+    const special = SPECIAL_SPELLS[def.name.toLowerCase()]?.(charLevel) || (def.level > 0 && targetsFromDescription(def.description)) || {};
     let count = m.die.diceCount || 0;
     if (def.level === 0 && count && !special.noScale) count *= charLevel >= 17 ? 4 : charLevel >= 11 ? 3 : charLevel >= 5 ? 2 : 1;
     let dice = count ? `${count}d${m.die.diceValue}` : '';
