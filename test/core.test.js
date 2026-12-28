@@ -1013,6 +1013,16 @@ test('Zombie, Death Dog, hags, vampires and Lich templates (2014 MM stat blocks)
   assert.deepEqual([lich['Disrupt Life'].dc, lich['Disrupt Life'].half, lich['Disrupt Life'].targets, lich['Disrupt Life'].cost], [18, true, 10, 'bonus']);
 });
 
+test('Giant Frog template (2014 MM stat block)', () => {
+  const f = MONSTER_TOKENS.find(m => m.type === 'giant-frog');
+  assert.deepEqual([f.label, f.hp, f.ac, f.speed, f.size, f.darkvision, f.initBonus, f.saves], ['Giant Frog', 18, 11, 30, 1, 30, 1, { str: 1, dex: 1, con: 0, int: -4, wis: 0, cha: -4 }]);
+  const [bite, swallow, acid] = parseActionText(f.actions);
+  assert.deepEqual([bite.bonus, bite.damage, bite.dmgType, bite.range, bite.conds], [3, '1d6+1', 'piercing', 5, ['grappled', 'restrained']]);
+  assert.deepEqual([swallow.bonus, swallow.damage, swallow.conds], [3, '1d6+1', ['blinded', 'restrained']]);
+  assert.deepEqual([acid.kind, acid.damage, acid.dmgType, acid.cost], ['auto', '2d4', 'acid', 'bonus']);
+  for (const line of f.actions.split('\n')) assert.equal(actionToLine(parseActionLine(line)), line);
+});
+
 test('every monster portrait has its .jpg file', async () => {
   const { existsSync } = await import('node:fs');
   const { MONSTER_ART } = await import('../public/js/constants.js');

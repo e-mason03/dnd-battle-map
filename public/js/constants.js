@@ -178,6 +178,13 @@ export const MONSTER_TOKENS = [
   { type: 'lich',        label: 'Lich',        abbr: 'Li', color: '#3b5f6b', hp: 135, ac: 17, speed: 30, size: 1, darkvision: 120, initBonus: 3,
     saves: { str: 0, dex: 3, con: 10, int: 12, wis: 9, cha: 3 },
     actions: 'Paralyzing Touch | spell | 12 | 3d6 cold | 5\nTouch Paralysis | save:con | 18 | | 5 | | bonus, nohalf, cond:paralyzed\nRay of Frost | spell | 12 | 4d8 cold | 60\nMagic Missile | auto | 0 | 1d4+1 force | 120 | | slot:1, targets:3\nThunderwave | save:con | 20 | 2d8 thunder | 15 | 15 cube | slot:1\nAcid Arrow | spell | 12 | 4d4 acid | 90 | | slot:2\nFireball | save:dex | 20 | 8d6 fire | 150 | 20 | slot:3\nBlight | save:con | 20 | 8d8 necrotic | 30 | | slot:4\nCloudkill | save:con | 20 | 5d8 poison | 120 | 20 | slot:5, conc\nDisintegrate | save:dex | 20 | 10d6+40 force | 60 | | slot:6, nohalf\nFinger of Death | save:con | 20 | 7d8+30 necrotic | 60 | | slot:7\nPower Word Stun | auto | 0 | | 60 | | slot:8, cond:stunned\nFrightening Gaze | save:wis | 18 | | 10 | | bonus, nohalf, cond:frightened\nDisrupt Life | save:con | 18 | 6d6 necrotic | 20 | | bonus, targets:10' },
+  // Giant Frog (MM 2014, CR 1/4): walks and swims 30 ft. A bite grapples (escape DC 11) and restrains,
+  // and the frog can't bite anyone else meanwhile. Swallow is a bite on a Small or smaller creature it's
+  // grappling: take grappled off by hand, and roll Swallowed Acid at the start of each of the frog's
+  // turns (bonus here so it doesn't use the action).
+  { type: 'giant-frog',  label: 'Giant Frog',  abbr: 'GF', color: '#5c7a2e', hp: 18, ac: 11, speed: 30, size: 1, darkvision: 30, initBonus: 1,
+    saves: { str: 1, dex: 1, con: 0, int: -4, wis: 0, cha: -4 },
+    actions: 'Bite | melee | 3 | 1d6+1 piercing | 5 | | cond:grappled, cond:restrained\nSwallow | melee | 3 | 1d6+1 piercing | 5 | | cond:blinded, cond:restrained\nSwallowed Acid | auto | 0 | 2d4 acid | 5 | | bonus' },
 ];
 
 export const ALL_TOKENS = [...PLAYER_TOKENS, ...MONSTER_TOKENS];
