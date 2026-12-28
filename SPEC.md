@@ -182,7 +182,7 @@ opposite wall, or out of the dungeon), doorway positions, walls / terrain / feat
 notes, map position, reveal / forget, and monsters (the battle map's whole monster list,
 `MONSTER_TOKENS`, and the DM's custom monsters) and the Journal's NPCs. Double-clicking a monster or NPC, or ✎ in the monster
 list (Build and Explore), opens the battle map's token editor on it; hovering shows its HP, AC,
-conditions and portrait. *Forget all* (one location) or *Forget the whole dungeon* (`dungeon.reveal`, `all: false`)
+conditions and portrait (an NPC's uploaded one, on both maps). *Forget all* (one location) or *Forget the whole dungeon* (`dungeon.reveal`, `all: false`)
 makes locations unexplored again: dark, off the players' dungeon map (they get the whole section),
 and heading back in needs a vote; what the party sees right now stays seen.
 *Hidden traps* (`dungeon.traps`, DM-placed with a name, save ability, DC, and optional damage
