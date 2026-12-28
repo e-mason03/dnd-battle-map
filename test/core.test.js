@@ -987,6 +987,32 @@ test('Bugbear, Spectator and Hellhound templates (2014 MM stat blocks)', () => {
     ['save', 'dex', 12, '6d6', 'fire', 15, 'cone', true]);
 });
 
+test('Zombie, Death Dog, hags, vampires and Lich templates (2014 MM stat blocks)', () => {
+  // type: [hp, ac, speed, darkvision, initiative, attacks, [saves]]
+  const expect = {
+    'zombie': [22, 8, 20, 60, -2, 1, [1, -2, 3, -4, 0, -3]],
+    'death-dog': [39, 12, 40, 120, 2, 2, [2, 2, 2, -4, 1, -2]],
+    'green-hag': [82, 17, 30, 60, 1, 1, [4, 1, 3, 1, 2, 2]],
+    'night-hag': [112, 17, 30, 120, 2, 1, [4, 2, 3, 3, 2, 3]],
+    'vampire-spawn': [82, 15, 30, 60, 3, 2, [3, 6, 3, 0, 3, 1]],
+    'vampire': [144, 16, 30, 120, 4, 2, [4, 9, 4, 3, 7, 9]],
+    'lich': [135, 17, 30, 120, 3, 1, [0, 3, 10, 12, 9, 3]],
+  };
+  for (const [type, want] of Object.entries(expect)) {
+    const m = MONSTER_TOKENS.find(x => x.type === type);
+    assert.deepEqual([m.hp, m.ac, m.speed, m.darkvision, m.initBonus, m.attacksPerAction || 1, ['str', 'dex', 'con', 'int', 'wis', 'cha'].map(k => m.saves[k])], want, type);
+    assert.equal(monsterArtUrl({ name: `${m.label} 2` }), `img/monsters/${type}.jpg`);
+    // Every line survives the token editor
+    for (const line of m.actions.split('\n')) assert.equal(actionToLine(parseActionLine(line)), line);
+  }
+  const acts = type => Object.fromEntries(parseActionText(MONSTER_TOKENS.find(m => m.type === type).actions).map(a => [a.name, a]));
+  assert.deepEqual(acts('vampire').Bite.dmgParts, [{ damage: '1d6+4', type: 'piercing' }, { damage: '3d6', type: 'necrotic' }]);
+  assert.deepEqual(acts('vampire-spawn').Bite.dmgParts, [{ damage: '1d6+3', type: 'piercing' }, { damage: '2d6', type: 'necrotic' }]);
+  const lich = acts('lich');
+  assert.deepEqual([lich.Disintegrate.damage, lich.Disintegrate.half, lich.Fireball.radius], ['10d6+40', false, 20]);
+  assert.deepEqual([lich['Disrupt Life'].dc, lich['Disrupt Life'].half, lich['Disrupt Life'].targets, lich['Disrupt Life'].cost], [18, true, 10, 'bonus']);
+});
+
 test('every monster portrait has its .jpg file', async () => {
   const { existsSync } = await import('node:fs');
   const { MONSTER_ART } = await import('../public/js/constants.js');

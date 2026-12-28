@@ -136,6 +136,48 @@ export const MONSTER_TOKENS = [
   { type: 'hellhound',   label: 'Hellhound',   abbr: 'Hh', color: '#750101', hp: 45, ac: 15, speed: 50, size: 1, darkvision: 60, initBonus: 1,
     saves: { str: 3, dex: 1, con: 2, int: -2, wis: 1, cha: -2 },
     actions: 'Bite | melee | 5 | 1d8+3 piercing, 2d6 fire | 5\nFire Breath | save:dex | 12 | 6d6 fire | 15 | 15 cone' },
+  // Zombie (MM 2014, CR 1/4): Undead Fortitude (not modelled): dropping to 0 HP, it stays at 1 on a
+  // Con save (+3) against DC 5 + the damage, unless the damage was radiant or a critical hit.
+  { type: 'zombie',      label: 'Zombie',      abbr: 'Zo', color: '#6b7a4f', hp: 22, ac: 8, speed: 20, size: 1, darkvision: 60, initBonus: -2,
+    saves: { str: 1, dex: -2, con: 3, int: -4, wis: 0, cha: -3 },
+    actions: 'Slam | melee | 3 | 1d6+1 bludgeoning | 5' },
+  // Death Dog (MM 2014, CR 1): two bites. A creature that's bitten saves against disease: roll
+  // Bite Disease (bonus here so it doesn't use an attack).
+  { type: 'death-dog',   label: 'Death Dog',   abbr: 'DD', color: '#5a4636', hp: 39, ac: 12, speed: 40, size: 1, darkvision: 120, initBonus: 2, attacksPerAction: 2,
+    saves: { str: 2, dex: 2, con: 2, int: -4, wis: 1, cha: -2 },
+    actions: 'Bite | melee | 4 | 1d6+2 piercing | 5\nBite Disease | save:con | 12 | | 5 | | bonus, nohalf, cond:poisoned' },
+  // Green Hag (MM 2014, CR 3): Illusory Appearance and Invisible Passage (add the invisible
+  // condition) are played by hand.
+  { type: 'green-hag',   label: 'Green Hag',   abbr: 'GH', color: '#3f6b3a', hp: 82, ac: 17, speed: 30, size: 1, darkvision: 60, initBonus: 1,
+    saves: { str: 4, dex: 1, con: 3, int: 1, wis: 2, cha: 2 },
+    actions: 'Claws | melee | 6 | 2d8+4 slashing | 5\nVicious Mockery | save:wis | 12 | 1d4 psychic | 60 | | nohalf' },
+  // Night Hag (MM 2014, CR 5): Magic Resistance (advantage on saves against magic), Etherealness,
+  // Nightmare Haunting and its 2/day spells (ray of enfeeblement, sleep, plane shift) are played by hand.
+  { type: 'night-hag',   label: 'Night Hag',   abbr: 'NH', color: '#4b3b6b', hp: 112, ac: 17, speed: 30, size: 1, darkvision: 120, initBonus: 2,
+    saves: { str: 4, dex: 2, con: 3, int: 3, wis: 2, cha: 3 },
+    actions: 'Claws | melee | 7 | 2d8+4 slashing | 5\nMagic Missile | auto | 0 | 1d4+1 force | 120 | | targets:3' },
+  // Vampire Spawn (MM 2014, CR 5): two attacks, only one a bite, and only on a creature that's
+  // willing, grappled, incapacitated or restrained. By hand: the bite heals it for the necrotic
+  // damage (and lowers the target's max HP), claws can grapple (escape DC 13) instead of dealing
+  // damage, and it regains 10 HP at the start of its turn.
+  { type: 'vampire-spawn', label: 'Vampire Spawn', abbr: 'VS', color: '#7a3b46', hp: 82, ac: 15, speed: 30, size: 1, darkvision: 60, initBonus: 3, attacksPerAction: 2,
+    saves: { str: 3, dex: 6, con: 3, int: 0, wis: 3, cha: 1 },
+    actions: 'Claws | melee | 6 | 2d4+3 slashing | 5\nBite | melee | 6 | 1d6+3 piercing, 2d6 necrotic | 5' },
+  // Vampire (MM 2014, CR 13): as its spawn, but the grapple is an unarmed strike (escape DC 18)
+  // and it regains 20 HP. Also by hand: Shapechanger, Misty Escape, Children of the Night, Legendary
+  // Resistance (3/day) and 3 legendary actions (move, unarmed strike, or a bite for 2).
+  { type: 'vampire',     label: 'Vampire',     abbr: 'Va', color: '#8b0f1f', hp: 144, ac: 16, speed: 30, size: 1, darkvision: 120, initBonus: 4, attacksPerAction: 2,
+    saves: { str: 4, dex: 9, con: 4, int: 3, wis: 7, cha: 9 },
+    actions: 'Unarmed Strike | melee | 9 | 1d8+4 bludgeoning | 5\nBite | melee | 9 | 1d6+4 piercing, 3d6 necrotic | 5\nCharm | save:wis | 17 | | 30 | | nohalf, cond:charmed' },
+  // Lich (MM 2014, CR 21): truesight 120 ft is played as darkvision. On a touch that hits, roll
+  // Touch Paralysis. Its attack spells are listed; its other spells, and the slots it has left (4/3/3/3/3/1/
+  // 1/1/1 for levels 1-9), are tracked by hand. So are Legendary Resistance (3/day) and its 3
+  // legendary actions: a cantrip, the touch (2), Frightening Gaze (2) and Disrupt Life (3), which
+  // takes targets one by one so the lich isn't caught in it. Those two are bonus here so they
+  // don't use its action.
+  { type: 'lich',        label: 'Lich',        abbr: 'Li', color: '#3b5f6b', hp: 135, ac: 17, speed: 30, size: 1, darkvision: 120, initBonus: 3,
+    saves: { str: 0, dex: 3, con: 10, int: 12, wis: 9, cha: 3 },
+    actions: 'Paralyzing Touch | spell | 12 | 3d6 cold | 5\nTouch Paralysis | save:con | 18 | | 5 | | bonus, nohalf, cond:paralyzed\nRay of Frost | spell | 12 | 4d8 cold | 60\nMagic Missile | auto | 0 | 1d4+1 force | 120 | | slot:1, targets:3\nThunderwave | save:con | 20 | 2d8 thunder | 15 | 15 cube | slot:1\nAcid Arrow | spell | 12 | 4d4 acid | 90 | | slot:2\nFireball | save:dex | 20 | 8d6 fire | 150 | 20 | slot:3\nBlight | save:con | 20 | 8d8 necrotic | 30 | | slot:4\nCloudkill | save:con | 20 | 5d8 poison | 120 | 20 | slot:5, conc\nDisintegrate | save:dex | 20 | 10d6+40 force | 60 | | slot:6, nohalf\nFinger of Death | save:con | 20 | 7d8+30 necrotic | 60 | | slot:7\nPower Word Stun | auto | 0 | | 60 | | slot:8, cond:stunned\nFrightening Gaze | save:wis | 18 | | 10 | | bonus, nohalf, cond:frightened\nDisrupt Life | save:con | 18 | 6d6 necrotic | 20 | | bonus, targets:10' },
 ];
 
 export const ALL_TOKENS = [...PLAYER_TOKENS, ...MONSTER_TOKENS];
