@@ -5,7 +5,10 @@
 import { store, subscribe, dispatch, isDM } from '../store.js';
 import { h, confirmDialog } from '../ui/dom.js';
 
+const PAGE_ROWS = 25;
+
 let root;
+let creaturePage = 0;
 
 export function mountStats(el) {
   root = el;
@@ -20,7 +23,9 @@ function render() {
   const p = s.stats.party;
   const actors = Object.entries(s.stats.actors).map(([key, a]) => ({ ...a, key }));
   const pcs = actors.filter(a => a.isPC);
-  const foes = actors.filter(a => !a.isPC);
+  // Creatures have a row per encounter; the boards everyone sees add up those with one name
+  const creatures = actors.filter(a => !a.isPC);
+  const foes = byName(creatures);
   const sessions = s.adventure.filter(e => e.kind === 'session').length;
   const dice = Object.entries(s.stats.dice);
   const totalDice = dice.reduce((n, [, d]) => n + d.dice, 0);
@@ -57,7 +62,7 @@ function render() {
         board('Hit rate', pcs.filter(a => a.attacks >= 3), a => Math.round(a.hits / a.attacks * 100), '%'),
         board('Critical hits', pcs, a => a.crits)));
 
-    root.append(h('h3', { class: 'sub-head' }, '📋 All numbers'), numbersTable('Hero', pcs));
+    root.append(h('h3', { class: 'sub-head' }, '📋 All numbers'), numbersTable('Hero', [...pcs].sort((a, b) => b.dmgDealt - a.dmgDealt)));
   }
 
   if (dice.length) {
@@ -77,18 +82,55 @@ function render() {
   if (foes.length) {
     const top = [...foes].sort((a, b) => b.dmgDealt - a.dmgDealt).slice(0, 8).filter(f => f.dmgDealt > 0);
     if (top.length) root.append(h('h3', { class: 'sub-head' }, '👹 Most dangerous foes'), h('div', { class: 'board-grid one' }, board('Damage dealt to the party', top, a => a.dmgDealt)));
-    if (isDM()) root.append(h('h3', { class: 'sub-head' }, '🐾 Creatures'), numbersTable('Creature', foes),
-      h('p', { class: 'hint' }, 'Only you see this table. Creatures with the same name share a row.'));
+    if (isDM()) root.append(h('h3', { class: 'sub-head' }, '🐾 Creatures'), creaturesTable(creatures),
+      h('p', { class: 'hint' }, 'Only you see this table. Each creature has a row per encounter. Hits outside combat, and any from before encounters were tracked here, are under “None recorded”.'));
   }
 }
 
-function numbersTable(who, list) {
+function byName(list) {
+  const out = {};
+  for (const a of list) {
+    const m = out[a.name.toLowerCase()] ||= { name: a.name, dmgDealt: 0 };
+    m.dmgDealt += a.dmgDealt;
+  }
+  return Object.values(out);
+}
+
+// The encounter a creature's numbers are from, under its current name (or its
+// last known one, if the encounter was deleted); null outside combat
+function encounterOf(a) {
+  return a.enc ? store.state.encounters.find(e => e.id === a.enc.id) || a.enc : null;
+}
+
+function encounterCell(a) {
+  const e = encounterOf(a);
+  return h('td', {}, e ? [h('span', { class: 'tag' }, e.name), ' ', h('small', { class: 'muted' }, new Date(e.start).toLocaleDateString())] : h('span', { class: 'muted' }, 'None recorded'));
+}
+
+// Creatures, latest encounter first, a page at a time
+function creaturesTable(list) {
+  const when = a => a.enc?.start || 0;
+  const sorted = [...list].sort((a, b) => when(b) - when(a) || b.dmgDealt - a.dmgDealt);
+  const last = Math.max(0, Math.ceil(sorted.length / PAGE_ROWS) - 1);
+  creaturePage = Math.min(creaturePage, last);            // clearing rows can empty the last page
+  const from = creaturePage * PAGE_ROWS;
+  const rows = sorted.slice(from, from + PAGE_ROWS);
+  const go = (label, page) => h('button', { class: 'btn tiny', disabled: page < 0 || page > last, onclick: () => { creaturePage = page; render(); } }, label);
+  return h('div', {}, numbersTable('Creature', rows), last ? h('div', { class: 'pager' },
+    go('‹ Previous', creaturePage - 1),
+    h('span', { class: 'muted' }, `${from + 1}–${from + rows.length} of ${sorted.length}`),
+    go('Next ›', creaturePage + 1)) : null);
+}
+
+function numbersTable(who, rows) {
+  const creatures = who === 'Creature';
   const pct = a => (a.attacks ? Math.round(a.hits / a.attacks * 100) + '%' : '—');
   return h('div', { class: 'table-wrap card' }, h('table', { class: 'data' },
-    h('thead', {}, h('tr', {}, [who, 'Dealt', 'Taken', 'Healed', 'Kills', 'Downs', 'Attacks', 'Hit %', 'Crits', 'Nat 1s', 'Spells', 'Biggest hit', ...(isDM() ? [''] : [])].map(t => h('th', {}, t)))),
-    h('tbody', {}, [...list].sort((a, b) => b.dmgDealt - a.dmgDealt).map(a => h('tr', {},
-      [a.name, a.dmgDealt, a.dmgTaken, a.healing, a.kills, a.downs, a.attacks, pct(a), a.crits, a.fumbles, a.spells, a.maxHit ? `${a.maxHit} (${a.maxHitDesc})` : '—'].map(v => h('td', {}, v)),
-      clearCell({ actor: a.key }, `${a.name}'s numbers`, a.isPC ? 'Their kills and downs come out of the party totals too. Dice luck is cleared separately.' : 'The party totals keep the foes slain.'))))));
+    h('thead', {}, h('tr', {}, [who, ...(creatures ? ['Encounter'] : []), 'Dealt', 'Taken', 'Healed', 'Kills', 'Downs', 'Attacks', 'Hit %', 'Crits', 'Nat 1s', 'Spells', 'Biggest hit', ...(isDM() ? [''] : [])].map(t => h('th', {}, t)))),
+    h('tbody', {}, rows.map(a => h('tr', {},
+      h('td', {}, a.name), creatures ? encounterCell(a) : null,
+      [a.dmgDealt, a.dmgTaken, a.healing, a.kills, a.downs, a.attacks, pct(a), a.crits, a.fumbles, a.spells, a.maxHit ? `${a.maxHit} (${a.maxHitDesc})` : '—'].map(v => h('td', {}, v)),
+      clearCell({ actor: a.key }, `${a.name}'s numbers${encounterOf(a) ? ` from ${encounterOf(a).name}` : ''}`, a.isPC ? 'Their kills and downs come out of the party totals too. Dice luck is cleared separately.' : 'The party totals keep the foes slain.'))))));
 }
 
 // DM: a row's ✕, which wipes its numbers. what: { actor: key } or { dice: player }

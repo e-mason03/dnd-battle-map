@@ -1777,3 +1777,26 @@ test('clearing stats: a hero, a creature or a player\'s dice, without removing o
   assert.deepEqual([s.stats.party.downs, s.stats.party.kills], [0, 0]);
   applyOp(s, clear({ actor: 'toString' }));
 });
+
+test('creatures with the same name keep separate stats per encounter', () => {
+  const s = withParty();
+  const bite = () => op({ type: 'battle.action', actorId: 'gob', action: { name: 'Bite', kind: 'melee' }, results: [{ targetId: 'pc', attack: { rolls: [15], value: 15, bonus: 5, total: 20 }, dmgRoll: 2 }] });
+  const fight = (encId, name) => applyOp(s, op({ type: 'battle.combatStart', order: [{ id: 'gob', init: 5 }], encId, name }));
+  applyOp(s, bite());
+  fight('e1', 'Ambush');
+  const first = bite();
+  applyOp(s, first);
+  applyOp(s, op({ type: 'battle.combatEnd' }));
+  fight('e2', 'Hideout');
+  applyOp(s, bite()); applyOp(s, bite());
+  applyOp(s, hitOp(3));
+  const a = s.stats.actors;
+  assert.deepEqual(Object.keys(a).sort(), ['npc:e1:goblin', 'npc:e2:goblin', 'npc:goblin', 'pc:c1']);
+  assert.deepEqual(['npc:goblin', 'npc:e1:goblin', 'npc:e2:goblin'].map(k => [a[k].name, a[k].enc?.name, a[k].dmgDealt, a[k].dmgTaken]),
+    [['Goblin', undefined, 2, 0], ['Goblin', 'Ambush', 2, 0], ['Goblin', 'Hideout', 4, 3]]);
+  assert.equal(a['pc:c1'].dmgTaken, 8, 'heroes stay in one row');
+  removeHit(s, first);
+  assert.deepEqual([a['npc:e1:goblin'], a['npc:e2:goblin'].dmgDealt], [undefined, 4], 'removing a hit reaches its own encounter');
+  applyOp(s, op({ type: 'stats.clear', actor: 'npc:e2:goblin' }));
+  assert.deepEqual(Object.keys(a).sort(), ['npc:goblin', 'pc:c1']);
+});

@@ -239,7 +239,9 @@ Dice, Nemesis…); leaderboards; a full numbers table; per-player dice luck.
 
 *Clearing* (DM, ✕ on a row; `stats.clear`): wipes a hero's or creature's combat numbers, or a
 player's dice luck. The party totals lose its downs and, for a hero, kills; the log and encounters
-stay. The Creatures table is shown to the DM only.
+stay. The Creatures table is shown to the DM only, with a row per
+creature per encounter ("Goblin 2" is another goblin in the next fight); hits outside combat are kept
+by name alone. It shows 25 rows a page, latest encounter first. Most dangerous foes and Nemesis add up creatures with the same name.
 
 **Dice tray** — build any pool; rolls broadcast to the table and feed the dice-luck
 stats; the DM can roll secretly. The *Checks* tab rolls ability checks, saving throws,

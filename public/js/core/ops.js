@@ -103,8 +103,14 @@ export function ownsToken(state, user, tok) {
   return !!tok.owner && tok.owner === user.name;
 }
 
-function statKeyFor(tok) {
-  return tok.charId ? 'pc:' + tok.charId : 'npc:' + (tok.name || 'Unknown').toLowerCase();
+// Heroes keep one set of numbers. Other creatures get one per encounter, since
+// "Goblin 2" is a different goblin in every fight.
+function statKeyFor(state, tok) {
+  return tok.charId ? 'pc:' + tok.charId : npcStatKey(state, tok.name);
+}
+function npcStatKey(state, name) {
+  const c = state.battle.combat;
+  return `npc:${c.active && c.encId ? c.encId + ':' : ''}${(name || 'Unknown').toLowerCase()}`;
 }
 
 function actorStats(state, key, name, isPC) {
@@ -113,6 +119,8 @@ function actorStats(state, key, name, isPC) {
     healing: 0, kills: 0, downs: 0, spells: 0, maxHit: 0, maxHitDesc: '',
   };
   a.name = name;
+  const enc = !isPC && !a.enc && currentEncounter(state);
+  if (enc && key.startsWith(`npc:${enc.id}:`)) a.enc = { id: enc.id, name: enc.name, start: enc.start };
   return a;
 }
 
@@ -485,7 +493,7 @@ function recordUndo(s, op, act) {
   if (enc) undo.enc = { id: enc.id, damage: numbersAdded(damage, enc.damage), kills: enc.kills.slice(kills) };
   // Biggest hit: this action's own, and the record it broke (if it did)
   const actor = s.battle.tokens[op.actorId];
-  const key = actor ? statKeyFor(actor) : 'npc:' + String(op.actorName || 'Unknown').toLowerCase();
+  const key = actor ? statKeyFor(s, actor) : npcStatKey(s, op.actorName || 'Someone');
   const best = (op.results || []).reduce((m, r) => ((r.damage || 0) > (m?.damage || 0) ? r : m), null);
   const now = s.stats.actors[key], was = before.actors[key];
   if (best && now) {
@@ -1533,7 +1541,7 @@ function resolveBattleAction(s, op) {
   // says "Something attacks …" and leaves out hidden targets entirely
   const actorHidden = !!actor?.hidden;
   const a = op.action || {};
-  const aKey = actor ? statKeyFor(actor) : 'npc:' + actorName.toLowerCase();
+  const aKey = actor ? statKeyFor(s, actor) : npcStatKey(s, actorName);
   const aStats = actorStats(s, aKey, actorName, !!actor?.charId);
   const enc = currentEncounter(s);
 
@@ -1603,7 +1611,7 @@ function resolveBattleAction(s, op) {
 
     if (r.damage > 0 && tgt) {
       const res = damageCreature(s, tgt, r.damage, r.crit);
-      const tKey = statKeyFor(tgt);
+      const tKey = statKeyFor(s, tgt);
       actorStats(s, tKey, tName, !!tgt.charId).dmgTaken += res.dealt;
       aStats.dmgDealt += res.dealt;
       if (r.damage > aStats.maxHit) {

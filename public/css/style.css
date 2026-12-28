@@ -443,6 +443,7 @@ h3 { font-size: 15px; }
 .bar-fill { height: 100%; background: var(--gold); border-radius: 0 4px 4px 0; min-width: 0; }
 .bar-row b { text-align: right; font-variant-numeric: tabular-nums; }
 .table-wrap { overflow-x: auto; padding: 0; }
+.pager { display: flex; align-items: center; justify-content: center; gap: 12px; margin-top: 8px; }
 table.data { width: 100%; border-collapse: collapse; font-size: 12px; font-variant-numeric: tabular-nums; }
 table.data th { text-align: left; color: var(--text2); font-weight: 500; padding: 8px 10px; border-bottom: 1px solid var(--border2); white-space: nowrap; }
 table.data td { padding: 7px 10px; border-bottom: 1px solid rgba(255,255,255,0.04); white-space: nowrap; }
