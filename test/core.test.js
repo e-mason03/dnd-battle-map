@@ -523,7 +523,7 @@ test('a hidden creature acting only on hidden creatures leaves no trace for play
 
 import { areaOf, aimedFromSelf, creaturesInArea } from '../public/js/core/aoe.js';
 import { computeVision, lightSources, canSee } from '../public/js/core/vision.js';
-import { addDice, upcastAction, damageText } from '../public/js/core/actions.js';
+import { addDice, upcastAction, damageText, npcToken } from '../public/js/core/actions.js';
 
 test('cone, line and cube areas follow the 5e grid rules', () => {
   const caster = { col: 2, row: 5, size: 1 };
@@ -1627,4 +1627,22 @@ test('built-in dungeon: The Sunken Crypt loads, links up, and can be walked end 
   // The guard room's sconces light it: seen as soon as the party walks in
   assert.ok([...s.dungeon.locations.guard.seen].filter(x => x === '1').length > 30);
   assert.equal(redactState(s).dungeon.tokens['pre-guard-3'], undefined, 'the hidden goblin boss stays hidden');
+});
+
+test('Journal NPCs can stand in a dungeon; players see them only in sight, without their stats', () => {
+  const s = dungeonParty();
+  s.party.chars.c2.darkvision = 0;
+  applyOp(s, op({ type: 'dungeon.addLocation', loc: { id: 'r1', name: 'Hall', width: 30, height: 5 }, outside: 'w' }));
+  applyOp(s, op({ type: 'dungeon.torch', charId: 'c1', lit: true }, 'Pat'));
+  const npc = { id: 'n1', name: 'Sildar', attitude: 'ally', maxHp: 27, ac: 16, portraitId: 'abc', dmNotes: 'secret', actions: 'Longsword | melee | 3 | 1d8+1 slashing | 5' };
+  const place = (id, extra) => op({ type: 'dungeon.addToken', token: { ...npcToken(npc, { id, col: 4, row: 2, ...extra }), loc: 'r1' } });
+  assert.notEqual(canApply(place('x'), PLAYER, s), true);
+  applyOp(s, place('seen'));
+  applyOp(s, place('hid', { hidden: true }));
+  applyOp(s, place('far', { col: 26 }));
+  const t = s.dungeon.tokens.seen;
+  assert.deepEqual([t.npcId, t.side, t.hp, t.ac, t.avatarFile, t.actions[0].name, t.dmNotes], ['n1', 'party', 27, 16, 'abc', 'Longsword', undefined]);
+  const seen = redactState(s).dungeon.tokens;
+  assert.deepEqual(Object.keys(seen), ['seen']);
+  assert.deepEqual([seen.seen.name, seen.seen.hp, seen.seen.ac, seen.seen.actions], ['Sildar', undefined, undefined, undefined]);
 });

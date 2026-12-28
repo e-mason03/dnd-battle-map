@@ -101,6 +101,14 @@ export function actionToLine(a) {
 export const parseActionText = text => String(text || '').split('\n').map(parseActionLine).filter(Boolean);
 export const actionsToText = list => (list || []).map(actionToLine).join('\n');
 
+// A map token for a Journal NPC, on either the battle map or a dungeon
+export const npcToken = (n, { id, col, row, hidden = false }) => ({
+  id, npcId: n.id, type: 'npc', name: n.name, col, row, size: n.size || 1, color: n.color || '#2e6b8a', avatarFile: n.portraitId || null,
+  hp: n.maxHp || 10, maxHp: n.maxHp || 10, ac: n.ac || 10, speed: n.speed || 30, initBonus: n.initBonus || 0,
+  side: n.attitude === 'hostile' ? 'enemy' : n.attitude === 'ally' ? 'party' : 'neutral',
+  actions: parseActionText(n.actions || ''), saves: n.saves || {}, conditions: [], hidden,
+});
+
 export function unarmedStrike(str = 10, prof = 2) {
   const m = abilityMod(str);
   return { id: 'unarmed', name: 'Unarmed Strike', kind: 'melee', bonus: m + prof, damage: String(Math.max(1, 1 + m)), dmgType: 'bludgeoning', range: 5, radius: 0, cost: 'action', targets: 1, slot: 0 };

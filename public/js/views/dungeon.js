@@ -15,13 +15,13 @@ import {
 import { ABILITY_NAMES, saveBonus } from '../core/checks.js';
 import { rollD20 } from '../core/dice.js';
 import { seenLevel } from '../core/vision.js';
-import { parseActionText } from '../core/actions.js';
+import { parseActionText, npcToken } from '../core/actions.js';
 import { TERRAINS, FEATURES, MONSTER_TOKENS, PLAYER_TOKENS } from '../constants.js';
 import { uid, escapeHtml } from '../core/util.js';
 import { h, $, toast, openModal, confirmDialog, promptDialog, field } from '../ui/dom.js';
 import { drawScene, colLabel } from './battleRender.js';
 import { reachable, buildPath, cellKey } from './pathing.js';
-import { logLine, openCustomMonster, customMonsterTiles, openTokenEditor } from './battlePanels.js';
+import { logLine, openCustomMonster, customMonsterTiles, npcRows, openTokenEditor } from './battlePanels.js';
 import { createArtCard, tokenTipHtml } from './tokenInfo.js';
 import * as fx from './fx.js';
 import { PRESET_DUNGEONS, presetDungeonOp } from '../maps/dungeons.js';
@@ -94,7 +94,7 @@ export function mountDungeon(root) {
       noticeTrap();
       dirty = true;
     }
-    if (changed.has('*') || changed.has('dungeon') || changed.has('party') || changed.has('log') || changed.has('meta') || changed.has('monsters')) buildSide();
+    if (changed.has('*') || changed.has('dungeon') || changed.has('party') || changed.has('log') || changed.has('meta') || changed.has('monsters') || changed.has('npcs')) buildSide();
   });
 
   onOp((op, { local }) => {
@@ -1016,7 +1016,16 @@ function afterViewChange() {
 }
 
 // tool: { monster: a MONSTER_TOKENS type } or { custom: a stat block from the custom-monster dialog }
+// or { npc: a Journal NPC's id }
 function placeMonster(loc, tool, c, r) {
+  if (tool.npc) {
+    const n = store.state.npcs[tool.npc];
+    if (!n) return;
+    const token = npcToken(n, { id: 'dm-' + uid(8), col: c, row: r, hidden: ui.placeHidden });
+    if (c + token.size > loc.width || r + token.size > loc.height) { toast("Doesn't fit there", true); return; }
+    dispatch({ type: 'dungeon.addToken', token: { ...token, loc: loc.id } });
+    return;
+  }
   const m = tool.custom || MONSTER_TOKENS.find(x => x.type === tool.monster) || MONSTER_TOKENS[0];
   // Number copies in this location: "Ghoul", "Ghoul 2", "Ghoul 3"…
   const base = (m.name || m.label).replace(/\s+\d+$/, '');
@@ -1045,7 +1054,7 @@ const monsterHost = {
 };
 const editMonster = id => openTokenEditor(id, monsterHost);
 
-// DM: the monsters in a location, to select, edit, hide or remove
+// DM: the monsters and NPCs in a location, to select, edit, hide or remove
 function monsterList(loc) {
   const monsters = Object.values(dungeon().tokens).filter(x => x.loc === loc.id);
   if (!monsters.length) return null;
@@ -1133,7 +1142,7 @@ function explorePanel() {
   if (isDM()) {
     const here = shownLoc();
     const list = here && monsterList(here);
-    if (list) out.push(h('div', { class: 'section-title' }, `Monsters: ${here.name}`), list, h('p', { class: 'hint' }, 'Double-click a monster on the map to view or edit its stats.'));
+    if (list) out.push(h('div', { class: 'section-title' }, `Monsters & NPCs: ${here.name}`), list, h('p', { class: 'hint' }, 'Double-click one on the map to view or edit its stats.'));
     out.push(h('div', { class: 'section-title' }, 'DM'),
       loc ? h('button', { class: 'btn wide', onclick: fightHere }, '⚔ Fight here (to the Battle tab)') : null,
       Object.keys(d.locations).length ? h('button', { class: 'btn wide', onclick: () => (loc ? dispatch({ type: 'dungeon.setCurrent', loc: null }) : dispatch({ type: 'dungeon.travel' })) }, loc ? '🚪 Take the party out of the dungeon' : '🚪 Take the party in') : null,
@@ -1200,6 +1209,9 @@ function buildPanel() {
     h('p', { class: 'hint' }, 'Right-drag erases. Torch and Fire features light the room; doors block sight.'));
 
   // The same monsters as the battle map's builder, plus a custom stat block
+  const placingNpc = n => t.mode === 'place' && t.npc === n.id;
+  out.push(h('div', { class: 'section-title' }, 'NPCs'),
+    ...npcRows(n => setTool(placingNpc(n) ? { mode: 'select' } : { mode: 'place', npc: n.id }), placingNpc));
   const placeCustom = custom => setTool({ mode: 'place', custom });
   const placing = type => t.mode === 'place' && t.monster === type;
   out.push(h('div', { class: 'section-title row-title' }, 'Monsters',
@@ -1218,7 +1230,7 @@ function buildPanel() {
         dialog: { hidden: ui.placeHidden, onPlace: placeCustom },
       })),
     monsterList(loc),
-    h('p', { class: 'hint' }, 'Players see monsters only while the party can see their square. Drag to move them; double-click one to view or edit its stats.'),
+    h('p', { class: 'hint' }, 'Players see monsters and NPCs only while the party can see their square. Drag to move them; double-click one to view or edit its stats.'),
     ...trapSection(loc));
 
   out.push(h('div', { class: 'section-title' }, 'Map'),

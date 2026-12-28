@@ -180,7 +180,7 @@ as the op itself. Remembered cells show the room as last seen, without its creat
 *Build* (DM): new entrance rooms, exits (new room / hallway, an existing location with a free
 opposite wall, or out of the dungeon), doorway positions, walls / terrain / features, light,
 notes, map position, reveal / forget, and monsters (the battle map's whole monster list,
-`MONSTER_TOKENS`, and the DM's custom monsters). Double-clicking a monster, or ✎ in the monster
+`MONSTER_TOKENS`, and the DM's custom monsters) and the Journal's NPCs. Double-clicking a monster or NPC, or ✎ in the monster
 list (Build and Explore), opens the battle map's token editor on it; hovering shows its HP, AC,
 conditions and portrait. *Forget all* (one location) or *Forget the whole dungeon* (`dungeon.reveal`, `all: false`)
 makes locations unexplored again: dark, off the players' dungeon map (they get the whole section),
@@ -220,7 +220,7 @@ carry the dice already spent).
 **Journal** — adventure log (session recaps, notes, and automatic events: travel,
 days, level-ups, deaths, NPCs met, encounters ended), searchable/filterable combat
 log, encounter history (rounds, participants, damage dealt, kills, DM notes), NPC
-registry (attitude, location, portrait, secrets, stat block, spawn on the map).
+registry (attitude, location, portrait, secrets, stat block; placed from the Battle tab's Tokens panel or the Dungeon tab's Build panel).
 
 **Stats** — sessions, encounters, rounds, kills, downs, miles, days, dice rolled;
 awards (Butcher, Biggest Hit, Field Medic, Grim Reaper, Sharpshooter, Blessed/Cursed

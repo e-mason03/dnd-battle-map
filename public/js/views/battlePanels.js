@@ -5,7 +5,7 @@
 
 import { store, dispatch, isDM, canEdit, myToken, fileUrl } from '../store.js';
 import { tokenView, makeCells } from '../core/ops.js';
-import { parseActionText, actionsToText } from '../core/actions.js';
+import { parseActionText, actionsToText, npcToken } from '../core/actions.js';
 import { rollD20 } from '../core/dice.js';
 import { uid, ABILITIES } from '../core/util.js';
 import { TERRAINS, ELEVATIONS, FEATURES, MONSTER_TOKENS, PLAYER_TOKENS, ALL_TOKENS, CONDITIONS, MONSTER_ART, tokenDef } from '../constants.js';
@@ -302,14 +302,8 @@ function tokensTab() {
 
   if (isDM()) {
     out.push(h('div', { class: 'section-title' }, 'NPCs'));
-    const npcs = Object.values(s.npcs);
-    if (!npcs.length) out.push(h('p', { class: 'hint' }, 'Create NPCs in the Journal to spawn them here.'));
-    for (const n of npcs) {
-      out.push(h('div', { class: 'roster-row' },
-        h('div', { class: 'dot', style: { background: n.color || '#2e6b8a' } }, n.portraitId ? h('img', { src: fileUrl(n.portraitId), alt: '' }) : n.name.slice(0, 2)),
-        h('div', { class: 'grow' }, h('div', {}, n.name), h('small', {}, n.role || n.attitude || '')),
-        h('button', { class: 'btn small', onclick: () => setTool({ mode: 'place', template: { npcId: n.id, name: n.name } }) }, 'Place')));
-    }
+    out.push(...npcRows(n => setTool({ mode: 'place', template: { npcId: n.id, name: n.name } }),
+      n => ui.tool.mode === 'place' && ui.tool.template.npcId === n.id));
   }
 
   if (canEdit()) {
@@ -347,6 +341,16 @@ function tokensTab() {
     }
   }
   return out;
+}
+
+// DM: the Journal's NPCs, each with a Place button (also in the Dungeon tab's builder)
+export function npcRows(onPlace, isPlacing) {
+  const npcs = Object.values(store.state.npcs);
+  if (!npcs.length) return [h('p', { class: 'hint' }, 'Create NPCs in the Journal to place them here.')];
+  return npcs.map(n => h('div', { class: 'roster-row' },
+    h('div', { class: 'dot', style: { background: n.color || '#2e6b8a' } }, n.portraitId ? h('img', { src: fileUrl(n.portraitId), alt: '' }) : n.name.slice(0, 2)),
+    h('div', { class: 'grow' }, h('div', {}, n.name), h('small', {}, n.role || n.attitude || '')),
+    h('button', { class: 'btn small' + (isPlacing(n) ? ' active' : ''), onclick: () => onPlace(n) }, 'Place')));
 }
 
 const templateSize = m => m.size ?? (m.type === 'dragon' || m.type === 'giant' || m.type === 'monstrosity' ? 2 : 1);
@@ -485,12 +489,7 @@ export function placeTokenFromTemplate(tpl, c, r) {
   } else if (tpl.npcId) {
     const n = s.npcs[tpl.npcId];
     if (!n) return;
-    token = {
-      id, npcId: n.id, type: 'npc', name: n.name, col: c, row: r, size: n.size || 1, color: n.color || '#2e6b8a', avatarFile: n.portraitId || null,
-      hp: n.maxHp || 10, maxHp: n.maxHp || 10, ac: n.ac || 10, speed: n.speed || 30, initBonus: n.initBonus || 0,
-      side: n.attitude === 'hostile' ? 'enemy' : n.attitude === 'ally' ? 'party' : 'neutral',
-      actions: parseActionText(n.actions || ''), saves: n.saves || {}, conditions: [], hidden: placeHidden && isDM(),
-    };
+    token = npcToken(n, { id, col: c, row: r, hidden: placeHidden && isDM() });
   } else if (tpl.custom) {
     const m = tpl.custom;
     // Number copies: "Ghoul", "Ghoul 2", "Ghoul 3"…
