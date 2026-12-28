@@ -192,7 +192,7 @@ export const ALL_TOKENS = [...PLAYER_TOKENS, ...MONSTER_TOKENS];
 // Monster portraits shown when hovering a token (public/img/monsters/<slug>.jpg).
 // To add one, drop a resized image in that folder and list its slug here.
 export const MONSTER_ART = {
-  'bandit': 'Bandit', 'basilisk': 'Basilisk', 'bugbear': 'Bugbear', 'death-dog': 'Death Dog', 'goblin': 'Goblin', 'green-hag': 'Green Hag', 'hellhound': 'Hellhound', 'jackal': 'Jackal', 'lich': 'Lich',
+  'bandit': 'Bandit', 'basilisk': 'Basilisk', 'bugbear': 'Bugbear', 'death-dog': 'Death Dog', 'giant-frog': 'Giant Frog', 'goblin': 'Goblin', 'green-hag': 'Green Hag', 'hellhound': 'Hellhound', 'jackal': 'Jackal', 'lich': 'Lich',
   'night-hag': 'Night Hag', 'ogre': 'Ogre', 'sandworm': 'Sandworm', 'skeleton': 'Skeleton', 'skeleton-archer': 'Skeleton Archer', 'spectator': 'Spectator', 'vampire': 'Vampire',
   'vampire-spawn': 'Vampire Spawn', 'wolf': 'Wolf', 'wyvern': 'Wyvern', 'zombie': 'Zombie',
 };

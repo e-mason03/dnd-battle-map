@@ -1016,6 +1016,7 @@ test('Zombie, Death Dog, hags, vampires and Lich templates (2014 MM stat blocks)
 test('Giant Frog template (2014 MM stat block)', () => {
   const f = MONSTER_TOKENS.find(m => m.type === 'giant-frog');
   assert.deepEqual([f.label, f.hp, f.ac, f.speed, f.size, f.darkvision, f.initBonus, f.saves], ['Giant Frog', 18, 11, 30, 1, 30, 1, { str: 1, dex: 1, con: 0, int: -4, wis: 0, cha: -4 }]);
+  assert.equal(monsterArtUrl({ name: 'Giant Frog 2' }), 'img/monsters/giant-frog.jpg');
   const [bite, swallow, acid] = parseActionText(f.actions);
   assert.deepEqual([bite.bonus, bite.damage, bite.dmgType, bite.range, bite.conds], [3, '1d6+1', 'piercing', 5, ['grappled', 'restrained']]);
   assert.deepEqual([swallow.bonus, swallow.damage, swallow.conds], [3, '1d6+1', ['blinded', 'restrained']]);
