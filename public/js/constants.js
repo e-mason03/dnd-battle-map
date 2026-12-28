@@ -81,13 +81,6 @@ export const MONSTER_TOKENS = [
     saves: { str: 5, dex: 1, con: 3, int: -4, wis: 1, cha: -2 }, actions: 'Beak | melee | 7 | 1d10+5 piercing | 5\nClaws | melee | 7 | 2d8+5 slashing | 5' },
   { type: 'giant',       label: 'Ogre',        abbr: 'Gi', color: '#5d6d7e', hp: 59, ac: 11, darkvision: 60, actions: 'Greatclub | melee | 6 | 2d8+4 bludgeoning | 5\nJavelin | melee | 6 | 2d6+4 piercing | 5 | | thrown:30' },
   { type: 'dragon',      label: 'Young Dragon', abbr: 'Dg', color: '#7b241c', hp: 178, ac: 18, speed: 40, darkvision: 120, actions: 'Bite | melee | 10 | 2d10+6 piercing | 10\nClaw | melee | 10 | 2d6+6 slashing | 5\nFire Breath | save:dex | 17 | 16d6 fire | 30 | 30 cone' },
-  { type: 'aberration',  label: 'Aberration',  abbr: 'Ab', color: '#4a235a', hp: 40, ac: 14, darkvision: 120, actions: 'Tentacle | melee | 5 | 2d6+3 bludgeoning | 10\nMind Blast | save:int | 13 | 3d8 psychic | 60 | 15' },
-  { type: 'construct',   label: 'Construct',   abbr: 'Co', color: '#566573', hp: 33, ac: 18, darkvision: 60, actions: 'Slam | melee | 4 | 1d6+2 bludgeoning | 5' },
-  { type: 'elemental',   label: 'Elemental',   abbr: 'El', color: '#a04000', hp: 102, ac: 13, darkvision: 60, actions: 'Touch | melee | 6 | 2d6+3 fire | 5' },
-  { type: 'fey',         label: 'Fey',         abbr: 'Fe', color: '#b03a8e', hp: 22, ac: 15, darkvision: 60, actions: 'Thorn Dart | ranged | 5 | 1d8+3 piercing | 60' },
-  { type: 'fiend',       label: 'Fiend',       abbr: 'Fn', color: '#7b241c', hp: 45, ac: 15, darkvision: 120, actions: 'Claw | melee | 6 | 2d6+4 slashing | 5\nHellfire | spell | 5 | 3d6 fire | 60' },
-  { type: 'ooze',        label: 'Ooze',        abbr: 'Oz', color: '#1d8348', hp: 22, ac: 8, speed: 10, darkvision: 60, actions: 'Pseudopod | melee | 3 | 1d6+1 acid | 5' },
-  { type: 'plant',       label: 'Plant',       abbr: 'Pl', color: '#145a32', hp: 30, ac: 12, actions: 'Vine Lash | melee | 4 | 1d8+2 bludgeoning | 10' },
   { type: 'jackal',      label: 'Jackal',      abbr: 'Ja', color: '#a0743c', hp: 3, ac: 12, speed: 40, initBonus: 2,
     saves: { str: -1, dex: 2, con: 0, int: -4, wis: 1, cha: -2 }, actions: 'Bite | melee | 1 | 1d4-1 piercing | 5' },
   // Basilisk (SRD): the bite's 2d6 poison is rolled in with its piercing. Petrifying Gaze is a
@@ -128,6 +121,21 @@ export const MONSTER_TOKENS = [
     saves: { str: 2, dex: -4, con: 5, int: -5, wis: -2, cha: -5 },
     actions: 'Pseudopod | melee | 4 | 3d6 acid | 5\nEngulf | save:dex | 12 | 3d6 acid | 5 | | nohalf, cond:restrained\nDigest | auto | 0 | 6d6 acid | 5 | | bonus' },
   { type: 'npc',         label: 'NPC',         abbr: 'NP', color: '#2e6b8a', hp: 10, ac: 10, actions: 'Club | melee | 2 | 1d4 bludgeoning | 5' },
+  { type: 'humanoid', label: 'Bugbear', abbr: 'Bu', color: '#5C1E03', hp: 27, ac: 16, speed: 30, size: 1, darkvision: 60, initBonus: 2, 
+    saves: { str: 2, dex: 2, con: 1, int: -1, wis: 0, cha: -1 },
+    actions: 'Moringstar | melee | 4 | 2d8+2 piercing | 5\nJavelin | ranged | 4 | 1d6+2 piercing | 30'
+  },
+    // Spectator is listed with attacksPerAction: 2 because it can shoot two eye rays as one action. Also, it's flying (hovering).
+    // For now, the wounding ray will inflict max damage regardless of the save result. Need to manually deduct damage on successful saves.
+  { type: 'aberration', label: 'Spectator', abbr: 'Sp', color: '#327A3C', hp: 39, ac: 14, speed: 30, size: 1, darkvision: 120, initBonus: 2, attacksPerAction: 2,
+    saves: { str: -1, dex: 2, con: 2, int: 1, wis: 2, cha: 0 },
+    actions: 'Bite | melee | 1 | 1d6-1 | 5\nConfusion Ray | save:wis | 13 | | 90\nParalyzing Ray | save:con | 13 | | 90 | | cond:paralyzed\nFear Ray | save:wis | 13 | | 90 | | cond:frightened\nWounding Ray | save:con | 13 | 3d10 necrotic | 90 | | nohalf'
+  },
+  {
+    type: 'fiend', label: 'Hellhound', abbr: "Hh", color: '#750101', hp: 45, ac: 15, speed: 50, size: 1, darkvision: 60, initBonus: 1, 
+    saves: { str: 3, dex: 1, con: 2, int: -2, wis: 1, cha: -2 },
+    actions: 'Bite | melee | 5 | 1d8+3 piercing, 2d6 fire | 5\nFire Breath | ranged | save:dex | 12 | 6d6 fire | cone:15 | nohalf'
+  },
 ];
 
 export const ALL_TOKENS = [...PLAYER_TOKENS, ...MONSTER_TOKENS];
@@ -135,8 +143,8 @@ export const ALL_TOKENS = [...PLAYER_TOKENS, ...MONSTER_TOKENS];
 // Monster portraits shown when hovering a token (public/img/monsters/<slug>.jpg).
 // To add one, drop a resized image in that folder and list its slug here.
 export const MONSTER_ART = {
-  'bandit': 'Bandit', 'basilisk': 'Basilisk', 'death-dog': 'Death Dog', 'goblin': 'Goblin', 'green-hag': 'Green Hag', 'jackal': 'Jackal', 'lich': 'Lich',
-  'night-hag': 'Night Hag', 'ogre': 'Ogre', 'sandworm': 'Sandworm', 'skeleton': 'Skeleton', 'skeleton-archer': 'Skeleton Archer', 'vampire': 'Vampire',
+  'bandit': 'Bandit', 'basilisk': 'Basilisk', 'bugbear': 'Bugbear','death-dog': 'Death Dog', 'goblin': 'Goblin', 'green-hag': 'Green Hag', 'hellhound': 'Hellhound', 'jackal': 'Jackal', 'lich': 'Lich',
+  'night-hag': 'Night Hag', 'ogre': 'Ogre', 'sandworm': 'Sandworm', 'skeleton': 'Skeleton', 'skeleton-archer': 'Skeleton Archer', 'spectator': 'Spectator', 'vampire': 'Vampire',
   'vampire-spawn': 'Vampire Spawn', 'wolf': 'Wolf', 'wyvern': 'Wyvern', 'zombie': 'Zombie',
 };
 // Art painted as a full scene rather than on a white background; the card
