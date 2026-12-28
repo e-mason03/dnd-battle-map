@@ -523,7 +523,7 @@ test('a hidden creature acting only on hidden creatures leaves no trace for play
 
 import { areaOf, aimedFromSelf, creaturesInArea } from '../public/js/core/aoe.js';
 import { computeVision, lightSources, canSee } from '../public/js/core/vision.js';
-import { addDice, upcastAction } from '../public/js/core/actions.js';
+import { addDice, upcastAction, damageText } from '../public/js/core/actions.js';
 
 test('cone, line and cube areas follow the 5e grid rules', () => {
   const caster = { col: 2, row: 5, size: 1 };
@@ -969,6 +969,85 @@ test('Skeleton Archer template (Monstershuffler stat block) uses its portrait', 
   assert.deepEqual([bow.kind, bow.bonus, bow.damage, bow.dmgType, bow.range], ['ranged', 5, '1d8+3', 'piercing', 150]);
   assert.deepEqual([sword.kind, sword.bonus, sword.damage, sword.range], ['melee', 5, '1d6+3', 5]);
   assert.deepEqual(monsterArt({ name: 'Skeleton Archer 3' }), { url: 'img/monsters/skeleton-archer.jpg', scene: true });
+});
+
+test('Bugbear, Spectator and Hellhound templates (2014 MM stat blocks)', () => {
+  const get = type => MONSTER_TOKENS.find(m => m.type === type);
+  const [star, jav] = parseActionText(get('bugbear').actions);
+  assert.deepEqual([star.name, star.kind, star.bonus, star.damage, star.dmgType], ['Morningstar', 'melee', 4, '2d8+2', 'piercing']);
+  assert.deepEqual([jav.kind, jav.damage, jav.range], ['ranged', '1d6+2', 30]);
+  const [bite, confusion, paralyzing, fear, wounding] = parseActionText(get('spectator').actions);
+  assert.deepEqual([bite.damage, bite.dmgType], ['1d6-1', 'piercing']);
+  for (const r of [confusion, paralyzing, fear, wounding]) assert.deepEqual([r.kind, r.dc, r.range], ['save', 13, 90]);
+  assert.deepEqual([paralyzing.conds, fear.conds], [['paralyzed'], ['frightened']]);
+  assert.deepEqual([wounding.damage, wounding.dmgType, wounding.half], ['3d10', 'necrotic', true]);
+  const [hbite, breath] = parseActionText(get('hellhound').actions);
+  assert.deepEqual(hbite.dmgParts, [{ damage: '1d8+3', type: 'piercing' }, { damage: '2d6', type: 'fire' }]);
+  assert.deepEqual([breath.kind, breath.save, breath.dc, breath.damage, breath.dmgType, breath.radius, breath.shape, breath.half],
+    ['save', 'dex', 12, '6d6', 'fire', 15, 'cone', true]);
+});
+
+test('every monster portrait has its .jpg file', async () => {
+  const { existsSync } = await import('node:fs');
+  const { MONSTER_ART } = await import('../public/js/constants.js');
+  for (const [slug, name] of Object.entries(MONSTER_ART)) {
+    const { url } = monsterArt({ name });
+    assert.equal(url, `img/monsters/${slug}.jpg`);
+    assert.ok(existsSync(new URL(`../public/${url}`, import.meta.url)), `${url} exists`);
+  }
+});
+
+test('attacks can deal several types of damage at once', () => {
+  const a = parseActionLine('Bite | melee | 5 | 1d8+3 piercing, 2d6 fire | 5');
+  assert.deepEqual(a.dmgParts, [{ damage: '1d8+3', type: 'piercing' }, { damage: '2d6', type: 'fire' }]);
+  assert.deepEqual([a.damage, a.dmgType], ['1d8+3+2d6', 'piercing']);
+  assert.equal(actionToLine(a), 'Bite | melee | 5 | 1d8+3 piercing, 2d6 fire | 5');
+  for (const sep of [' + ', ' and ', ' plus ']) assert.deepEqual(parseActionLine(`Bite | melee | 5 | 1d8+3 piercing${sep}2d6 fire | 5`).dmgParts, a.dmgParts, sep);
+  assert.equal(parseActionLine('Bite | melee | 5 | 1d8+2d6+3 piercing | 5').dmgParts, undefined, 'one type stays as it was');
+
+  // The parts rolled add up to the total, crits included
+  for (let i = 0; i < 100; i++) {
+    const [r] = resolveAction({ id: 'gob' }, a, [{ id: 'pc' }]).results;
+    assert.equal(r.dmgParts[0].amount + r.dmgParts[1].amount, r.dmgRoll);
+    assert.deepEqual(r.dmgParts.map(p => p.type), ['piercing', 'fire']);
+    if (r.attack.value === 20) assert.ok(r.dmgRoll >= 2 + 3 + 4);
+  }
+
+  // Extra dice from a higher slot join the damage that rolls the same die
+  const ice = parseActionLine('Ice Storm | save:dex | 15 | 2d8 bludgeoning, 4d6 cold | 300 | 20 | slot:4, up:1d8');
+  assert.equal(damageText(upcastAction(ice, 6)), '4d8 bludgeoning, 4d6 cold');
+  assert.equal(upcastAction(ice, 6).damage, '4d8+4d6');
+});
+
+test('damage of several types is applied whole and logged by type', () => {
+  const s = withParty();
+  const bite = { name: 'Bite', kind: 'melee', dmgType: 'piercing' };
+  applyOp(s, op({ type: 'battle.action', actorId: 'gob', action: bite, results: [{ targetId: 'pc',
+    attack: { rolls: [15], value: 15, bonus: 5, total: 20 }, dmgRoll: 12, dmgParts: [{ amount: 8, type: 'piercing' }, { amount: 4, type: 'fire' }] }] }));
+  assert.equal(s.party.chars.c1.hp, 8);
+  assert.match(s.log.at(-1).text, /12 \(8 piercing \+ 4 fire\)/);
+  // Half on a save: rounded down once, and the parts still add up
+  applyOp(s, op({ type: 'battle.action', actorId: 'gob', action: { name: 'Storm', kind: 'save', half: true }, results: [{ targetId: 'pc',
+    save: { ability: 'dex', dc: 10, d20: 19 }, dmgRoll: 10, dmgParts: [{ amount: 5, type: 'bludgeoning' }, { amount: 5, type: 'cold' }] }] }));
+  assert.equal(s.party.chars.c1.hp, 3);
+  assert.match(s.log.at(-1).text, /5 \(2 bludgeoning \+ 3 cold\)/);
+});
+
+test('custom monsters: saved, edited and removed by the DM; players never get them', () => {
+  const s = initialState();
+  const add = op({ type: 'monster.upsert', monster: { id: 'mon-1', name: ' Mire Hag ', type: 'npc', hp: 40, ac: 13, actions: 'Claw | melee | 5 | 1d6+3 slashing, 1d6 poison | 5' } });
+  assert.notEqual(canApply(add, PLAYER, s), true);
+  assert.equal(canApply(add, DM, s), true);
+  assert.deepEqual(applyOp(s, add), ['monsters']);
+  assert.equal(s.monsters['mon-1'].name, 'Mire Hag');
+  assert.deepEqual(playerMessages(add, {}, s), []);
+  assert.deepEqual(redactState(s).monsters, {});
+  applyOp(s, op({ type: 'monster.upsert', monster: { ...s.monsters['mon-1'], hp: 55 } }));
+  assert.deepEqual([Object.keys(s.monsters).length, s.monsters['mon-1'].hp], [1, 55]);
+  applyOp(s, op({ type: 'monster.upsert', monster: { id: 'mon-2', name: '  ' } }));
+  assert.equal(s.monsters['mon-2'], undefined, 'a monster needs a name');
+  applyOp(s, op({ type: 'monster.remove', id: 'mon-1' }));
+  assert.deepEqual(s.monsters, {});
 });
 
 test('Gelatinous Cube template (2014 Basic Rules stat block)', () => {

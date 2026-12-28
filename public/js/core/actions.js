@@ -9,12 +9,49 @@ import { COVER_BONUS } from './cover.js';
 
 // Line format:  Name | kind | bonus-or-DC | damage | range ft | area | flags
 //   kind: melee, ranged, spell, save:dex, heal, auto
+//   damage: dice and type ("2d6 fire"); several types in one hit are separated by commas
+//     ("1d8+3 piercing, 2d6 fire") and kept in `dmgParts`, with `damage` the dice of all of them
 //   area: radius in ft ("20"), or a size and shape ("15 cone", "100 line", "10 cube")
 //   flags (comma separated): bonus, slot:3, pact, targets:3, nohalf, conc,
 //     up:1d6 (extra dice per slot level above the spell's), up:target (extra target per level),
 //     cond:prone (condition applied on a hit / failed save; repeatable),
 //     loh (heals from the paladin's Lay on Hands pool; the amount is chosen when used),
 //     thrown:20 (a melee weapon that can also be thrown that far; toggled on the hotbar)
+
+// "1d8+3 piercing, 2d6 fire" → [{ damage: '1d8+3', type: 'piercing' }, { damage: '2d6', type: 'fire' }]
+// (also with "+", "and" or "plus" between them); null when it isn't several damages
+function parseDamageParts(text) {
+  const pieces = text.replace(/([a-z])\s*(?:\+|\band\b|\bplus\b)\s*(?=\d)/gi, '$1, ').split(',').map(p => p.trim()).filter(Boolean);
+  if (pieces.length < 2) return null;
+  const parts = pieces.map(p => p.match(/^(\d[0-9d+\-\s]*?)\s*([a-z]*)$/i));
+  return parts.every(Boolean) ? parts.map(m => ({ damage: m[1].replace(/\s+/g, ''), type: m[2].toLowerCase() })) : null;
+}
+
+const joinDamage = parts => parts.map(p => p.damage).join('+');
+const damageParts = a => (a.dmgParts?.length ? a.dmgParts : [{ damage: a.damage || '', type: a.dmgType || '' }]);
+
+// "1d8+3 piercing, 2d6 fire"
+export const damageText = a => damageParts(a).map(p => `${p.damage} ${p.type}`.trim()).join(', ');
+// "piercing + fire"
+export const damageTypes = a => [...new Set(damageParts(a).map(p => p.type).filter(Boolean))].join(' + ');
+
+// Rolls an action's damage: { total, rolls, mod }, plus `parts` ([{ amount, type }])
+// when it deals several types
+export function rollDamage(a, opts) {
+  if (!a.dmgParts?.length) return roll(a.damage, opts);
+  const rolled = a.dmgParts.map(p => roll(p.damage, opts));
+  return {
+    total: rolled.reduce((n, r) => n + r.total, 0), rolls: rolled.flatMap(r => r.rolls), mod: rolled.reduce((n, r) => n + r.mod, 0),
+    parts: rolled.map((r, i) => ({ amount: r.total, type: a.dmgParts[i].type })),
+  };
+}
+
+// Puts a damage roll on an action result
+export function setDamage(r, rolled) {
+  r.dmgRoll = rolled.total;
+  if (rolled.parts) r.dmgParts = rolled.parts;
+}
+
 export function parseActionLine(line) {
   const parts = line.split('|').map(s => s.trim());
   if (!parts[0]) return null;
@@ -33,6 +70,8 @@ export function parseActionLine(line) {
   const dm = dmg.match(/^([0-9d+\-\s]+)\s*([a-z]*)$/i);
   a.damage = (dm ? dm[1] : dmg).replace(/\s+/g, '');
   a.dmgType = dm?.[2]?.toLowerCase() || (a.kind === 'heal' ? 'healing' : '');
+  const several = a.kind === 'heal' ? null : parseDamageParts(dmg);
+  if (several) Object.assign(a, { dmgParts: several, damage: joinDamage(several), dmgType: several[0].type });
   for (const f of flags.split(',').map(s => s.trim().toLowerCase()).filter(Boolean)) {
     if (f === 'bonus') a.cost = 'bonus';
     else if (f === 'pact') a.pact = true;
@@ -55,7 +94,7 @@ export function actionToLine(a) {
   const flags = [a.cost === 'bonus' && 'bonus', a.slot && `slot:${a.slot}`, a.pact && 'pact', a.targets > 1 && `targets:${a.targets}`, a.half === false && 'nohalf',
     a.conc && 'conc', a.loh && 'loh', a.thrown && `thrown:${a.thrown}`, a.upcast?.dice && `up:${a.upcast.dice}`, a.upcast?.targets && 'up:target', ...(a.conds || []).map(c => `cond:${c}`)].filter(Boolean).join(', ');
   const area = a.radius ? `${a.radius}${a.shape ? ' ' + a.shape : ''}` : '';
-  return [a.name, kind, num, `${a.damage || ''} ${a.dmgType || ''}`.trim(), a.range || '', area, flags].join(' | ')
+  return [a.name, kind, num, damageText(a), a.range || '', area, flags].join(' | ')
     .replace(/(\s\|\s)+$/, '').replace(/\|  (?=\|)/g, '| ');   // empty fields read "| |
 }
 
@@ -92,7 +131,7 @@ export function describeAction(a) {
   const bits = [];
   if (a.kind === 'save') bits.push(`DC ${a.dc} ${a.save?.toUpperCase()}`);
   else if (a.kind !== 'heal' && a.kind !== 'auto') bits.push(`${a.bonus >= 0 ? '+' : ''}${a.bonus} to hit`);
-  if (a.damage) bits.push(`${a.damage} ${a.dmgType || ''}`.trim());
+  if (a.damage) bits.push(damageText(a));
   bits.push(a.range <= 5 ? 'melee' : `${a.range} ft`);
   if (a.radius) bits.push(`${a.radius} ft ${a.shape || 'radius'}`);
   if (a.slot) bits.push(a.pact ? 'pact slot' : `lvl ${a.slot} slot`);
@@ -124,7 +163,13 @@ export function upcastAction(a, level) {
   if (!a.slot || !level || level <= a.slot) return a;
   const up = level - a.slot;
   const out = { ...a, slot: level, name: `${a.name} (${ORD(level)})`, baseName: a.name };
-  if (a.upcast?.dice) out.damage = addDice(a.damage || '', a.upcast.dice, up);
+  if (a.upcast?.dice && a.dmgParts?.length) {
+    // The extra dice go with the damage that rolls the same die, or else the first
+    const die = new RegExp(`${a.upcast.dice.match(/d\d+$/)?.[0]}(?!\\d)`);
+    const at = Math.max(0, a.dmgParts.findIndex(p => die.test(p.damage)));
+    out.dmgParts = a.dmgParts.map((p, i) => (i === at ? { ...p, damage: addDice(p.damage, a.upcast.dice, up) } : p));
+    out.damage = joinDamage(out.dmgParts);
+  } else if (a.upcast?.dice) out.damage = addDice(a.damage || '', a.upcast.dice, up);
   if (a.upcast?.targets) out.targets = (a.targets || 1) + a.upcast.targets * up;
   return out;
 }
@@ -137,7 +182,7 @@ export function upcastAction(a, level) {
 // `cover` ('half' | 'three') travels along and is applied by the reducer.
 export function resolveAction(actorView, action, targets, { adv = 0, point = null } = {}) {
   const results = [];
-  const sharedSaveDamage = action.kind === 'save' && action.damage ? roll(action.damage).total : 0;
+  const sharedSaveDamage = action.kind === 'save' && action.damage ? rollDamage(action) : { total: 0 };
 
   for (const t of targets) {
     const r = { targetId: t.id, targetName: t.name };
@@ -146,15 +191,15 @@ export function resolveAction(actorView, action, targets, { adv = 0, point = nul
     } else if (action.kind === 'save') {
       if (t.cover && action.save === 'dex' && COVER_BONUS[t.cover]) r.cover = t.cover;
       r.save = { ability: action.save, dc: action.dc, d20: rollD20().value };
-      r.dmgRoll = sharedSaveDamage;
+      setDamage(r, sharedSaveDamage);
     } else if (action.kind === 'auto') {
-      r.dmgRoll = action.damage ? roll(action.damage).total : 0;
+      setDamage(r, action.damage ? rollDamage(action) : { total: 0 });
     } else {
       if (COVER_BONUS[t.cover]) r.cover = t.cover;
       const d = rollD20(adv);
       const crit = d.value === 20;
       r.attack = { rolls: d.rolls, value: d.value, bonus: action.bonus || 0, total: d.value + (action.bonus || 0), adv };
-      r.dmgRoll = action.damage ? roll(action.damage, { crit }).total : 0;
+      setDamage(r, action.damage ? rollDamage(action, { crit }) : { total: 0 });
     }
     results.push(r);
   }

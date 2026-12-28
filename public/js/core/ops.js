@@ -53,6 +53,7 @@ export function initialState() {
     dungeon: emptyDungeon(),
     dungeons: {},     // the DM's saved dungeons, by name
     npcs: {},
+    monsters: {},     // the DM's custom monsters, by id: stat blocks to place on either map
     log: [],
     encounters: [],
     adventure: [],
@@ -247,6 +248,21 @@ function resolveOutcome(r, a, tv) {
   }
 }
 
+// "9 fire", or "12 (8 piercing + 4 fire)" for damage of several types. A save
+// for half halves the whole; the parts are split so they still add up to it.
+function damageNote(r, a) {
+  const parts = Array.isArray(r.dmgParts) ? r.dmgParts : [];
+  const full = parts.reduce((n, p) => n + p.amount, 0);
+  if (parts.length < 2 || full !== r.dmgRoll) return `${r.damage} ${a.dmgType || ''}`.trimEnd();
+  let sum = 0;
+  const shares = parts.map(p => {
+    const before = Math.floor(sum * r.damage / full);
+    sum += p.amount;
+    return { type: p.type, n: Math.floor(sum * r.damage / full) - before };
+  });
+  return `${r.damage} (${shares.filter(x => x.n > 0).map(x => `${x.n} ${x.type}`.trimEnd()).join(' + ')})`;
+}
+
 function pushLog(state, op, entry) {
   const n = (op._logN = (op._logN || 0) + 1);
   state.log.push({
@@ -299,6 +315,7 @@ const TOUCHES = {
   'battle.concentration': ['battle', 'party', 'log', 'stats'], 'battle.setVision': ['map'],
   'party.claim': ['party'], 'party.gold': ['party', 'log'], 'party.item': ['party'], 'party.itemRemove': ['party'], 'party.itemMove': ['party'],
   'npc.upsert': ['npcs', 'adventure'], 'npc.remove': ['npcs'],
+  'monster.upsert': ['monsters'], 'monster.remove': ['monsters'],
   'log.add': ['log'], 'dice.roll': ['log', 'stats'],
   'adventure.add': ['adventure', 'stats'], 'adventure.update': ['adventure'], 'adventure.remove': ['adventure', 'stats'],
   'encounter.update': ['encounters'], 'encounter.remove': ['encounters'],
@@ -322,7 +339,7 @@ export const touchedSections = op => TOUCHES[op.type] || [];
 
 const DM_ONLY = new Set([
   'battle.setTokens', 'battle.setVision', 'battle.combatStart', 'battle.combatEnd', 'battle.combatPrev', 'battle.saveMap', 'battle.loadMap',
-  'battle.deleteMap', 'hex.config', 'hex.advanceDay', 'hex.moveParty', 'hex.moveCaravan', 'hex.setMany', 'npc.upsert', 'npc.remove',
+  'battle.deleteMap', 'hex.config', 'hex.advanceDay', 'hex.moveParty', 'hex.moveCaravan', 'hex.setMany', 'npc.upsert', 'npc.remove', 'monster.upsert', 'monster.remove',
   'room.settings', 'encounter.update', 'encounter.remove', 'party.removeChar',
   'dungeon.addLocation', 'dungeon.updateLocation', 'dungeon.removeLocation', 'dungeon.setExit', 'dungeon.paint',
   'dungeon.reveal', 'dungeon.setCurrent', 'dungeon.advance', 'dungeon.addToken', 'dungeon.updateToken',
@@ -611,7 +628,7 @@ const REDUCERS = {
           aStats.maxHit = r.damage;
           aStats.maxHitDesc = `${a.name} → ${tName}`;
         }
-        desc += ` — ${r.damage} ${a.dmgType || ''}`.trimEnd();
+        desc += ` — ${damageNote(r, a)}`;
         if (enc) enc.damage[actorName] = (enc.damage[actorName] || 0) + res.dealt;
         if (res.downed) {
           actorStats(s, tKey, tName, true).downs++;
@@ -639,7 +656,7 @@ const REDUCERS = {
         if (res.deathFail) desc += ` (+${res.deathFail} death save failure)`;
         concentrationLog(s, op, tName, res, tgtHidden);
       } else if (r.damage > 0) {
-        desc += ` — ${r.damage} ${a.dmgType || ''}`.trimEnd();
+        desc += ` — ${damageNote(r, a)}`;
       }
       if (landed && a.conds?.length && tgt) {
         const rec = creatureRecord(s, tgt);
@@ -1490,6 +1507,16 @@ const REDUCERS = {
   },
   'npc.remove'(s, op) { delete s.npcs[op.id]; },
 
+  // ---------------- Custom monsters (DM) ----------------
+  // Tokens are copies: changing or removing one here leaves those on the maps alone
+  'monster.upsert'(s, op) {
+    const m = op.monster;
+    const name = String(m?.name || '').trim().slice(0, 40);
+    if (typeof m?.id !== 'string' || !m.id || !name) return;
+    s.monsters[m.id] = { ...m, name };
+  },
+  'monster.remove'(s, op) { delete s.monsters[op.id]; },
+
   // ---------------- Logs ----------------
   'log.add'(s, op) { pushLog(s, op, { kind: 'note', text: String(op.text || '').slice(0, 2000) }); },
 
@@ -1710,6 +1737,7 @@ export function redactSection(key, value, state) {
       return { ...value, hexes, caravan: visibleCaravan(value) };
     }
     case 'maps': return {};
+    case 'monsters': return {};
     case 'dungeons': return {};
     case 'dungeon': return redactDungeon(value, state);
     case 'encounters': return value.map(e => ({ ...e, notes: '' }));
@@ -1780,6 +1808,9 @@ export function playerMessages(op, before, state) {
       return [section('map'), section('battle')];
     case 'battle.saveMap':
     case 'battle.deleteMap':
+      return [];
+    case 'monster.upsert':
+    case 'monster.remove':
       return [];
     case 'npc.upsert':
     case 'npc.remove':

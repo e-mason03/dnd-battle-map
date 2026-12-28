@@ -12,6 +12,7 @@ import { TERRAINS, ELEVATIONS, FEATURES, MONSTER_TOKENS, PLAYER_TOKENS, ALL_TOKE
 import { h, toast, openModal, confirmDialog, promptDialog, field, pickFile, fmtTime } from '../ui/dom.js';
 import { uploadImage } from '../net.js';
 import { textureSwatch } from './textures.js';
+import { initials } from './battleRender.js';
 import { battleUI as ui, setTool, centerMap, exportPng, requestRender, renderHotbar, isSeen } from './battle.js';
 import { VISION_MODES, AMBIENT } from '../core/vision.js';
 import { PRESET_MAPS, presetMapOp } from '../maps/presets.js';
@@ -319,7 +320,11 @@ function tokensTab() {
       h('div', { class: 'grid-3' }, MONSTER_TOKENS.map(m =>
         toolBtn(m.label, h('div', { class: 'token-circle', style: { background: m.color } }, m.abbr),
           ui.tool.mode === 'place' && ui.tool.template.monster === m.type,
-          () => setTool({ mode: 'place', template: { monster: m.type, name: m.label } }), `${m.label} — ${m.hp} HP, AC ${m.ac}`))));
+          () => setTool({ mode: 'place', template: { monster: m.type, name: m.label } }), `${m.label} — ${m.hp} HP, AC ${m.ac}`)),
+        customMonsterTiles({
+          isPlacing: m => placingCustom && ui.tool.template.custom.id === m.id,
+          onPick: m => setTool({ mode: 'place', template: { custom: m, name: m.name } }),
+        })));
   }
 
   if (onMap.length) {
@@ -350,39 +355,78 @@ const templateSize = m => m.size ?? (m.type === 'dragon' || m.type === 'giant' |
 // Custom monster: a quick stat block, then place it like any template
 // ------------------------------------------------------------
 
-let lastCustom = null;   // the modal reopens with your last monster
+let lastCustom = null;   // players' dialog reopens with their last monster (only the DM has a list)
 
-// Also used by the Dungeon tab's builder, which places it its own way (onPlace)
-export function openCustomMonster({ hidden = placeHidden, onPlace = custom => setTool({ mode: 'place', template: { custom, name: custom.name } }) } = {}) {
+export const customMonsters = () => Object.values(store.state.monsters || {}).sort((a, b) => a.name.localeCompare(b.name));
+
+// Tiles for the DM's saved monsters, to go after the built-in ones in a tab's
+// monster grid. isPlacing(m), onPick(m): the tab's own place tool; dialog: what
+// openCustomMonster needs to place an edited one there
+export function customMonsterTiles({ isPlacing, onPick, dialog = {} }) {
+  if (!isDM()) return [];
+  return customMonsters().map(m => h('div', { class: 'tool-wrap' },
+    toolBtn(m.name, h('div', { class: 'token-circle', style: { background: m.color } }, initials(m.name)),
+      isPlacing(m), () => onPick(m), `${m.name} (custom) — ${m.hp} HP, AC ${m.ac}`),
+    h('button', { class: 'tool-edit', title: `Edit ${m.name}`, onclick: () => openCustomMonster({ ...dialog, monster: m }) }, '✎')));
+}
+
+// Make a monster, or edit one from the DM's list (monster). Also used by the
+// Dungeon tab's builder, which places it its own way (onPlace)
+export function openCustomMonster({ monster = null, hidden = placeHidden, onPlace = custom => setTool({ mode: 'place', template: { custom, name: custom.name } }) } = {}) {
   const fromTemplate = m => ({
-    type: m.type, name: m.label, hp: m.hp, ac: m.ac, speed: m.speed || 30, size: templateSize(m), initBonus: m.initBonus ?? 1,
-    darkvision: m.darkvision || 0, color: m.color, side: 'enemy', saves: { ...(m.saves || {}) }, actions: m.actions || '', hidden,
+    type: m.type, name: m.name || m.label, hp: m.hp, ac: m.ac, speed: m.speed ?? 30, size: templateSize(m), initBonus: m.initBonus ?? 1,
+    darkvision: m.darkvision || 0, color: m.color, side: m.side || 'enemy', saves: { ...(m.saves || {}) }, actions: m.actions || '',
+    attacksPerAction: m.attacksPerAction || 1, art: m.art || '',
   });
-  const v = lastCustom || fromTemplate(MONSTER_TOKENS.find(m => m.type === 'humanoid') || MONSTER_TOKENS[0]);
+  const v = fromTemplate(monster || (!isDM() && lastCustom) || MONSTER_TOKENS.find(m => m.type === 'humanoid') || MONSTER_TOKENS[0]);
   const num = (val, attrs = {}) => h('input', { type: 'number', value: val ?? 0, ...attrs });
   const f = {
     name: h('input', { type: 'text', value: v.name, maxlength: 40 }),
     hp: num(v.hp, { min: 1 }), ac: num(v.ac, { min: 0 }), speed: num(v.speed, { min: 0, step: 5 }),
     initBonus: num(v.initBonus), darkvision: num(v.darkvision, { min: 0, step: 30 }),
+    attacksPerAction: num(v.attacksPerAction, { min: 1, max: 8 }),
     size: h('select', {}, [1, 2, 3, 4].map(n => h('option', { value: n, selected: v.size === n }, ['Medium or smaller', 'Large', 'Huge', 'Gargantuan'][n - 1]))),
     side: h('select', {}, ['enemy', 'neutral', 'party'].map(x => h('option', { value: x, selected: v.side === x }, x[0].toUpperCase() + x.slice(1)))),
     type: h('select', {}, MONSTER_TOKENS.map(m => h('option', { value: m.type, selected: v.type === m.type }, m.label))),
+    art: artSelect(v.art),
     color: h('input', { type: 'color', value: v.color }),
     actions: h('textarea', { rows: 4, spellcheck: false }, v.actions),
-    hidden: h('input', { type: 'checkbox', checked: !!v.hidden }),
+    hidden: h('input', { type: 'checkbox', checked: !!hidden }),
   };
   const saves = ABILITIES.map(k => num(v.saves?.[k] ?? 0, { title: k.toUpperCase() }));
-  // Starting from a built-in monster fills in its stats
+  // Starting from another monster fills in its stats
+  const presets = [...MONSTER_TOKENS, ...(isDM() ? customMonsters() : [])];
   const preset = h('select', { onchange: e => {
-    const m = MONSTER_TOKENS.find(x => x.type === e.target.value);
+    const m = presets[e.target.value];
     if (!m) return;
     const t = fromTemplate(m);
-    for (const k of ['name', 'hp', 'ac', 'speed', 'initBonus', 'darkvision', 'size', 'type', 'color', 'actions']) f[k].value = t[k];
+    for (const k of ['name', 'hp', 'ac', 'speed', 'initBonus', 'darkvision', 'attacksPerAction', 'size', 'side', 'type', 'art', 'color', 'actions']) f[k].value = t[k];
     ABILITIES.forEach((k, i) => { saves[i].value = t.saves[k] ?? 0; });
-  } }, h('option', { value: '' }, '— keep current —'), MONSTER_TOKENS.map(m => h('option', { value: m.type }, `${m.label} (${m.hp} HP, AC ${m.ac})`)));
+  } }, h('option', { value: '' }, '— keep current —'), presets.map((m, i) => h('option', { value: i }, `${m.name || m.label} (${m.hp} HP, AC ${m.ac})`)));
 
-  const m = openModal({
-    title: '＋ Custom monster',
+  const read = () => ({
+    type: f.type.value, name: f.name.value.trim(), hp: Math.max(1, +f.hp.value | 0), ac: Math.max(0, +f.ac.value | 0), speed: Math.max(0, +f.speed.value | 0),
+    size: +f.size.value, initBonus: +f.initBonus.value | 0, darkvision: Math.max(0, +f.darkvision.value | 0), color: f.color.value,
+    attacksPerAction: Math.max(1, Math.min(8, +f.attacksPerAction.value | 0)), art: f.art.value || null,
+    side: f.side.value, saves: Object.fromEntries(ABILITIES.map((k, i) => [k, +saves[i].value | 0])), actions: f.actions.value,
+  });
+  // Reads the form and, for the DM, keeps the monster in the list; null if it can't be used
+  const save = () => {
+    const m = read();
+    if (!m.name) { f.name.focus(); return null; }
+    if (!isDM()) { lastCustom = m; return m; }
+    m.id = monster?.id || 'mon-' + uid(8);
+    if (customMonsters().some(x => x.id !== m.id && x.name.toLowerCase() === m.name.toLowerCase())) {
+      toast(`You already have a custom monster called ${m.name}: pick another name, or edit that one`, true);
+      f.name.focus();
+      return null;
+    }
+    dispatch({ type: 'monster.upsert', monster: m });
+    return m;
+  };
+
+  const modal = openModal({
+    title: monster ? `Edit ${monster.name}` : '＋ Custom monster',
     wide: true,
     body: h('div', { class: 'form-grid' },
       h('div', { class: 'span2' }, field('Start from', preset)),
@@ -390,27 +434,34 @@ export function openCustomMonster({ hidden = placeHidden, onPlace = custom => se
       field('HP', f.hp), field('AC', f.ac), field('Speed (ft)', f.speed), field('Size', f.size),
       field('Initiative bonus', f.initBonus), field('Darkvision (ft)', f.darkvision),
       field('Icon', f.type), field('Color', f.color),
+      field('Attacks per Attack action', f.attacksPerAction), field('Hover portrait', f.art),
       h('div', { class: 'span2' },
         h('div', { class: 'section-title' }, 'Saving throw bonuses'),
         h('div', { class: 'saves-row' }, ABILITIES.map((k, i) => h('label', {}, h('small', {}, k.toUpperCase()), saves[i]))),
-        field('Actions', f.actions, 'One per line:  Name | melee/ranged/spell/save:dex/heal/auto | to-hit or DC | damage type | range ft | area | flags')),
-      isDM() ? h('label', { class: 'check span2' }, f.hidden, 'Place hidden (only you see them)') : null),
-    actions: [{ label: 'Cancel' }, {
-      label: 'Place on map', class: 'primary', onClick: () => {
-        const name = f.name.value.trim();
-        if (!name) { f.name.focus(); return false; }
-        lastCustom = {
-          type: f.type.value, name, hp: Math.max(1, +f.hp.value | 0), ac: Math.max(0, +f.ac.value | 0), speed: Math.max(0, +f.speed.value | 0),
-          size: +f.size.value, initBonus: +f.initBonus.value | 0, darkvision: Math.max(0, +f.darkvision.value | 0), color: f.color.value,
-          side: f.side.value, saves: Object.fromEntries(ABILITIES.map((k, i) => [k, +saves[i].value | 0])), actions: f.actions.value, hidden: f.hidden.checked,
-        };
-        onPlace(lastCustom);
-      },
-    }],
+        field('Actions', f.actions, 'One per line:  Name | melee/ranged/spell/save:dex/heal/auto | to-hit or DC | damage (1d8+3 piercing, 2d6 fire) | range ft | area | flags')),
+      isDM() ? h('label', { class: 'check span2' }, f.hidden, 'Place hidden (only you see them)') : null,
+      isDM() ? h('p', { class: 'span2 hint' }, 'Saved monsters join the list on the Battle and Dungeon tabs. Changes don\'t affect tokens already placed.') : null),
+    actions: [
+      monster ? { label: 'Delete', class: 'danger', onClick: async () => {
+        if (!await confirmDialog(`Remove ${monster.name} from your monsters? Tokens already placed stay.`, 'Remove', true)) return false;
+        dispatch({ type: 'monster.remove', id: monster.id });
+      } } : null,
+      { label: 'Cancel' },
+      isDM() ? { label: 'Save to list', onClick: () => !!save() } : null,
+      { label: isDM() ? 'Save & place' : 'Place on map', class: 'primary', onClick: () => {
+        const m = save();
+        if (!m) return false;
+        onPlace({ ...m, hidden: isDM() && f.hidden.checked });
+      } },
+    ].filter(Boolean),
   });
   f.name.select();
-  return m;
+  return modal;
 }
+
+const artSelect = (art, attrs = {}) => h('select', attrs,
+  h('option', { value: '', selected: !art }, 'Auto (match name)'), h('option', { value: 'none', selected: art === 'none' }, 'None'),
+  Object.entries(MONSTER_ART).map(([slug, label]) => h('option', { value: slug, selected: art === slug }, label)));
 
 // Monsters: anything that isn't a PC, on the party's side, or run by a player
 const isMonster = t => !t.charId && !t.owner && t.side !== 'party';
@@ -449,7 +500,8 @@ export function placeTokenFromTemplate(tpl, c, r) {
     token = {
       id, type: m.type, name: same ? `${base} ${same + 1}` : base, col: c, row: r, size: m.size || 1,
       color: m.color, hp: m.hp, maxHp: m.hp, ac: m.ac, speed: m.speed, initBonus: m.initBonus, side: m.side, darkvision: m.darkvision,
-      actions: parseActionText(m.actions), saves: { ...m.saves }, conditions: [], hidden: !!m.hidden && isDM(),
+      actions: parseActionText(m.actions), saves: { ...m.saves }, conditions: [], hidden: !!(m.hidden ?? placeHidden) && isDM(),
+      ...(m.attacksPerAction > 1 && { attacksPerAction: m.attacksPerAction }), ...(m.art && { art: m.art }),
     };
     if (!isDM()) token.owner = store.me.name;
   } else {
@@ -502,9 +554,20 @@ export function logLine(e) {
 // Token editor
 // ------------------------------------------------------------
 
-export function openTokenEditor(id) {
+// Where an edited token lives. The Dungeon tab passes its own.
+const battleHost = {
+  get: id => store.state.battle.tokens[id],
+  grid: () => store.state.map,
+  others: () => Object.values(store.state.battle.tokens),
+  update: (id, patch) => dispatch({ type: 'battle.updateToken', id, patch }),
+  add: token => dispatch({ type: 'battle.addToken', token: { ...token, id: 't-' + uid(8) } }),
+  remove: id => { dispatch({ type: 'battle.removeToken', id }); ui.selectedId = null; renderHotbar(); },
+  initiative: true,
+};
+
+export function openTokenEditor(id, host = battleHost) {
   const s = store.state;
-  const t = s.battle.tokens[id];
+  const t = host.get(id);
   if (!t) return;
   const v = tokenView(s, t);
   const pc = !!t.charId;
@@ -524,13 +587,14 @@ export function openTokenEditor(id) {
   const attacks = inp('number', v.attacksPerAction || 1, { min: 1, max: 8, disabled: pc, title: pc ? 'From class levels (Extra Attack)' : 'Weapon attacks per Attack action (Extra Attack / Multiattack)' });
   const size = h('select', { disabled: pc }, [1, 2, 3, 4].map(n => h('option', { value: n, selected: (t.size || 1) === n }, ['Medium/Small', 'Large', 'Huge', 'Gargantuan'][n - 1])));
   const side = h('select', {}, ['party', 'neutral', 'enemy'].map(x => h('option', { value: x, selected: (t.side || (pc ? 'party' : 'enemy')) === x }, x[0].toUpperCase() + x.slice(1))));
-  const type = h('select', { disabled: pc }, ALL_TOKENS.map(d => h('option', { value: d.type, selected: t.type === d.type }, d.label)));
+  const type = h('select', { disabled: pc }, [
+    // A type no longer in the list stays as it is
+    ALL_TOKENS.some(d => d.type === t.type) ? null : h('option', { value: t.type, selected: true }, t.type),
+    ...ALL_TOKENS.map(d => h('option', { value: d.type, selected: t.type === d.type }, d.label))]);
   const color = inp('color', v.color || tokenDef(t.type).color);
   const light = inp('number', t.light || '', { min: 0, step: 5, placeholder: 'none' });
   const darkvision = inp('number', t.darkvision ?? '', { min: 0, step: 30, placeholder: pc ? `${v.darkvision || 0} (sheet)` : '0' });
-  const art = h('select', { disabled: pc },
-    h('option', { value: '', selected: !t.art }, 'Auto (match name)'), h('option', { value: 'none', selected: t.art === 'none' }, 'None'),
-    Object.entries(MONSTER_ART).map(([slug, label]) => h('option', { value: slug, selected: t.art === slug }, label)));
+  const art = artSelect(t.art, { disabled: pc });
   const hidden = h('input', { type: 'checkbox', checked: !!t.hidden });
   const owner = inp('text', t.owner || '', { placeholder: 'player name (optional)', disabled: pc });
   const saves = ABILITIES.map(k => inp('number', v.saves?.[k] ?? 0, { title: k.toUpperCase(), disabled: pc }));
@@ -545,7 +609,7 @@ export function openTokenEditor(id) {
   const body = h('div', { class: 'form-grid' },
     field('Name', name), field('Side', side),
     field('HP', hp), field('Max HP', maxHp), field('Temp HP', temp), field('AC', ac),
-    field('Speed', speed), field('Initiative bonus', initB), field('Initiative', init), field('Size', size),
+    field('Speed', speed), field('Initiative bonus', initB), host.initiative ? field('Initiative', init) : null, field('Size', size),
     field('Attacks per Attack action', attacks, pc ? 'From class levels (Extra Attack)' : 'Melee/ranged attacks before the action is used up'), field('Icon', type), field('Color', color),
     field('Carries light (bright ft)', light, 'A torch is 20: bright 20 ft, dim 20 ft more'), field('Darkvision (ft)', darkvision),
     pc ? null : field('Hover portrait', art),
@@ -553,7 +617,7 @@ export function openTokenEditor(id) {
     pc ? h('p', { class: 'span2 hint' }, 'Stats, saves and actions come from the character sheet (Party tab).') : h('div', { class: 'span2' },
       h('div', { class: 'section-title' }, 'Saving throw bonuses'),
       h('div', { class: 'saves-row' }, ABILITIES.map((k, i) => h('label', {}, h('small', {}, k.toUpperCase()), saves[i]))),
-      field('Actions', actions, 'One per line:  Name | melee/ranged/spell/save:dex/heal/auto | to-hit or DC | damage type | range ft | area (20, 15 cone, 60 line, 10 cube) | flags (bonus, slot:N, targets:N, conc, up:1d6, cond:prone, loh)')),
+      field('Actions', actions, 'One per line:  Name | melee/ranged/spell/save:dex/heal/auto | to-hit or DC | damage (1d8+3 piercing, 2d6 fire) | range ft | area (20, 15 cone, 60 line, 10 cube) | flags (bonus, slot:N, targets:N, conc, up:1d6, cond:prone, loh)')),
     isDM() && !pc ? field('Controlled by', owner) : null,
     isDM() ? h('label', { class: 'check span2' }, hidden, 'Hidden from players') : null,
   );
@@ -563,8 +627,8 @@ export function openTokenEditor(id) {
     body,
     wide: true,
     actions: [
-      { label: 'Delete', class: 'danger', onClick: () => { dispatch({ type: 'battle.removeToken', id }); ui.selectedId = null; renderHotbar(); } },
-      !pc && (isDM() || canEdit()) ? { label: 'Duplicate', onClick: () => duplicate(t) } : null,
+      { label: 'Delete', class: 'danger', onClick: () => host.remove(id) },
+      !pc && (isDM() || canEdit()) ? { label: 'Duplicate', onClick: () => duplicate(t, host) } : null,
       { label: 'Cancel' },
       {
         label: 'Save', class: 'primary', onClick: () => {
@@ -580,24 +644,25 @@ export function openTokenEditor(id) {
           });
           if (isDM() && !pc) patch.owner = owner.value.trim() || null;
           if (isDM() && hidden.checked !== !!t.hidden) patch.hidden = hidden.checked;
-          dispatch({ type: 'battle.updateToken', id, patch });
-          if ((+init.value | 0) !== (t.initiative ?? 0)) dispatch({ type: 'battle.setInit', id, initiative: +init.value | 0 });
+          host.update(id, patch);
+          if (host.initiative && (+init.value | 0) !== (t.initiative ?? 0)) dispatch({ type: 'battle.setInit', id, initiative: +init.value | 0 });
         },
       },
     ].filter(Boolean),
   });
 }
 
-function duplicate(t) {
-  const m = store.state.map;
+function duplicate(t, host) {
+  const m = host.grid();
+  const others = host.others();
   for (let d = 1; d < 6; d++) {
     for (const [dc, dr] of [[d, 0], [0, d], [-d, 0], [0, -d], [d, d]]) {
       const c = t.col + dc, r = t.row + dr;
       if (c < 0 || r < 0 || c >= m.width || r >= m.height) continue;
-      if (Object.values(store.state.battle.tokens).some(o => o.col === c && o.row === r)) continue;
+      if (m.cells[r][c].elevation === 4 || others.some(o => o.col === c && o.row === r)) continue;
       const base = t.name.replace(/\s+\d+$/, '');
-      const n = Object.values(store.state.battle.tokens).filter(o => o.name?.startsWith(base)).length + 1;
-      dispatch({ type: 'battle.addToken', token: { ...JSON.parse(JSON.stringify(t)), id: 't-' + uid(8), col: c, row: r, name: `${base} ${n}`, hp: t.maxHp, conditions: [] } });
+      const n = others.filter(o => o.name?.startsWith(base)).length + 1;
+      host.add({ ...JSON.parse(JSON.stringify(t)), col: c, row: r, name: `${base} ${n}`, hp: t.maxHp, conditions: [] });
       return;
     }
   }

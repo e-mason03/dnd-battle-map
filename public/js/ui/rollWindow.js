@@ -8,7 +8,7 @@
 // ============================================================
 
 import { roll, rollD20 } from '../core/dice.js';
-import { actionOp } from '../core/actions.js';
+import { actionOp, damageText, damageTypes, rollDamage, setDamage } from '../core/actions.js';
 import { COVER_BONUS, COVER_LABEL } from '../core/cover.js';
 import { checkAttacks } from '../net.js';
 import { h } from './dom.js';
@@ -146,30 +146,35 @@ export function openRollWindow({ actor, action, targets, adv = 0, point = null, 
   function damageStep(hits) {
     if (isFixed(action.damage)) {
       // e.g. an unarmed strike: flat damage, nothing to roll (crits double dice only)
-      const amount = roll(action.damage).total;
-      hits.forEach(({ r }) => { r.dmgRoll = amount; });
-      body.append(fixedStep('Damage', amount, action.dmgType, hits.map(x => x.r.targetName)));
+      const fixed = rollDamage(action);
+      hits.forEach(({ r }) => setDamage(r, fixed));
+      body.append(fixedStep('Damage', fixed.total, typeNote(action, fixed), hits.map(x => x.r.targetName)));
       footer.append(h('button', { class: 'btn primary big', onclick: commit }, '⚔ Strike!'));
       return;
     }
     const rows = hits.map(({ r, crit }) => {
-      const preview = roll(action.damage, { crit });          // only to know how many dice to draw
+      const preview = rollDamage(action, { crit });          // only to know how many dice to draw
       const dice = preview.rolls.map(d => dieEl(d.sides));
       const total = h('b', { class: 'roll-total' }, '?');
+      const types = h('span', { class: 'muted' }, damageTypes(action));
       const row = h('div', { class: 'roll-row' },
         h('span', { class: 'roll-target' }, r.targetName, crit ? h('small', { class: 'crit-note' }, ' crit — dice doubled') : null),
-        h('span', { class: 'roll-dice' }, dice), modNote(preview.mod), total, h('span', { class: 'muted' }, action.dmgType || ''));
-      return { r, crit, dice, total, row };
+        h('span', { class: 'roll-dice' }, dice), modNote(preview.mod), total, types);
+      return { r, crit, dice, total, types, row };
     });
-    const rollBtn = h('button', { class: 'btn primary big', onclick: rollDamage }, '🎲 Roll damage');
-    body.append(h('div', { class: 'roll-step' }, h('div', { class: 'section-title' }, `Damage · ${action.damage} ${action.dmgType || ''}`), rows.map(x => x.row)));
+    const rollBtn = h('button', { class: 'btn primary big', onclick: rollHits }, '🎲 Roll damage');
+    body.append(h('div', { class: 'roll-step' }, h('div', { class: 'section-title' }, `Damage · ${damageText(action)}`), rows.map(x => x.row)));
     footer.append(rollBtn);
 
-    async function rollDamage() {
+    async function rollHits() {
       rollBtn.disabled = true;
-      const rolled = rows.map(x => roll(action.damage, { crit: x.crit }));
+      const rolled = rows.map(x => rollDamage(action, { crit: x.crit }));
       await Promise.all(rows.map((x, i) => tumble(x.dice, rolled[i].rolls.map(d => d.value), rolled[i].rolls.map(d => d.sides))));
-      rows.forEach((x, i) => { x.r.dmgRoll = rolled[i].total; x.total.textContent = rolled[i].total; });
+      rows.forEach((x, i) => {
+        setDamage(x.r, rolled[i]);
+        x.total.textContent = rolled[i].total;
+        x.types.textContent = typeNote(action, rolled[i]);
+      });
       rollBtn.remove();
       footer.append(h('button', { class: 'btn primary big', onclick: commit }, '⚔ Strike!'));
     }
@@ -180,6 +185,7 @@ export function openRollWindow({ actor, action, targets, adv = 0, point = null, 
     const heal = action.kind === 'heal';
     const shared = action.kind === 'save';  // one damage roll for every creature in a save effect
     const notation = action.damage || (heal ? '1d4' : '');
+    const rollIt = () => (heal ? roll(notation) : rollDamage(action));
     if (!notation) {
       // e.g. a save spell with no damage: nothing to roll, the targets save
       body.append(h('p', { class: 'muted' }, savesNote()));
@@ -187,9 +193,9 @@ export function openRollWindow({ actor, action, targets, adv = 0, point = null, 
       return;
     }
     if (isFixed(notation)) {
-      const amount = roll(notation).total;
-      results.forEach(r => { if (heal) r.heal = amount; else r.dmgRoll = amount; });
-      body.append(fixedStep(heal ? 'Healing' : 'Damage', amount, heal ? 'HP' : action.dmgType, results.map(r => r.targetName)));
+      const fixed = rollIt();
+      results.forEach(r => { if (heal) r.heal = fixed.total; else setDamage(r, fixed); });
+      body.append(fixedStep(heal ? 'Healing' : 'Damage', fixed.total, heal ? 'HP' : typeNote(action, fixed), results.map(r => r.targetName)));
       if (action.kind === 'save') body.append(h('p', { class: 'hint' }, savesNote()));
       footer.append(cancelBtn, h('button', { class: 'btn primary big', onclick: () => { prepareSaves(); commit(); } }, heal ? '💚 Heal!' : '✨ Cast!'));
       return;
@@ -197,16 +203,17 @@ export function openRollWindow({ actor, action, targets, adv = 0, point = null, 
     const groups = shared ? [{ label: results.length === 1 ? results[0].targetName : `${results.length} creatures`, rs: results }]
       : results.map(r => ({ label: r.targetName, rs: [r] }));
     const rows = groups.map(g => {
-      const preview = roll(notation);
+      const preview = rollIt();
       const dice = preview.rolls.map(d => dieEl(d.sides));
       const total = h('b', { class: 'roll-total' }, '?');
+      const types = h('span', { class: 'muted' }, heal ? 'HP' : damageTypes(action));
       const row = h('div', { class: 'roll-row' }, h('span', { class: 'roll-target' }, g.label),
-        h('span', { class: 'roll-dice' }, dice), modNote(preview.mod), total, h('span', { class: 'muted' }, heal ? 'HP' : action.dmgType || ''));
-      return { g, dice, total, row };
+        h('span', { class: 'roll-dice' }, dice), modNote(preview.mod), total, types);
+      return { g, dice, total, types, row };
     });
     const rollBtn = h('button', { class: 'btn primary big', onclick: rollEffect }, heal ? '🎲 Roll healing' : '🎲 Roll damage');
     body.append(h('div', { class: 'roll-step' },
-      h('div', { class: 'section-title' }, `${heal ? 'Healing' : 'Damage'} · ${notation} ${heal ? '' : action.dmgType || ''}`),
+      h('div', { class: 'section-title' }, heal ? `Healing · ${notation}` : `Damage · ${damageText(action)}`),
       rows.map(x => x.row),
       action.kind === 'save' ? h('p', { class: 'hint' }, savesNote()) : null));
     footer.append(cancelBtn, rollBtn);
@@ -215,13 +222,14 @@ export function openRollWindow({ actor, action, targets, adv = 0, point = null, 
       locked = true;
       cancelBtn.remove();
       rollBtn.disabled = true;
-      const rolled = rows.map(() => roll(notation));
+      const rolled = rows.map(rollIt);
       await Promise.all(rows.map((x, i) => tumble(x.dice, rolled[i].rolls.map(d => d.value), rolled[i].rolls.map(d => d.sides))));
       rows.forEach((x, i) => {
         x.total.textContent = rolled[i].total;
+        if (!heal) x.types.textContent = typeNote(action, rolled[i]);
         for (const r of x.g.rs) {
           if (heal) r.heal = rolled[i].total;
-          else r.dmgRoll = rolled[i].total;
+          else setDamage(r, rolled[i]);
         }
       });
       prepareSaves();
@@ -244,6 +252,9 @@ export function openRollWindow({ actor, action, targets, adv = 0, point = null, 
 
 // True when a damage expression has no dice (e.g. "4"), so there's nothing to roll
 const isFixed = notation => !/d\d/i.test(String(notation || ''));
+
+// What kind of damage was rolled: "fire", or "8 piercing + 4 fire"
+const typeNote = (action, rolled) => (rolled.parts ? rolled.parts.map(p => `${p.amount} ${p.type}`.trim()).join(' + ') : action.dmgType || '');
 
 function fixedStep(title, amount, type, names) {
   return h('div', { class: 'roll-step' },

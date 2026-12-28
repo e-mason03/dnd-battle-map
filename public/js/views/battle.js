@@ -8,7 +8,7 @@
 import { store, subscribe, onOp, dispatch, isDM, canEdit, myToken, avatarOf } from '../store.js';
 import { tokenView, healthFraction, healthLabel, isWeaponAttack } from '../core/ops.js';
 import { layOnHandsOf, LAY_ON_HANDS } from '../core/classes.js';
-import { monsterArt } from '../constants.js';
+import { createArtCard, tokenTipHtml } from './tokenInfo.js';
 import { resolveAction, describeAction, unarmedStrike, upcastAction, withThrown, asThrown } from '../core/actions.js';
 import { areaOf, aimedFromSelf, creaturesInArea, areaCells } from '../core/aoe.js';
 import { computeVision, lightSources, seenLevel, visionOn } from '../core/vision.js';
@@ -57,11 +57,11 @@ export function mountBattle(root) {
   canvas = h('canvas', { class: 'battle-canvas' });
   ctx = canvas.getContext('2d');
   tip = h('div', { class: 'map-tip' });
-  artCard = h('div', { class: 'art-card' }, h('img', { alt: '' }), h('div', { class: 'art-name' }));
+  artCard = createArtCard();
   hotbar = h('div', { class: 'hotbar' });
   initBar = h('div', { class: 'init-bar' });
   banner = h('div', { class: 'turn-banner' });
-  wrap = h('div', { class: 'battle-stage' }, canvas, initBar, hotbar, tip, artCard, banner,
+  wrap = h('div', { class: 'battle-stage' }, canvas, initBar, hotbar, tip, artCard.el, banner,
     h('div', { class: 'map-hint', id: 'battleHint' }));
 
   const side = h('aside', { class: 'side-panel', id: 'battleSide' });
@@ -86,7 +86,7 @@ export function mountBattle(root) {
     }
     if (changed.has('*') || changed.has('meta') || changed.has('npcs') || changed.has('party') || changed.has('log') || changed.has('presence')) {
       buildSidebar($('#battleSide'));
-    } else if (changed.has('battle')) {
+    } else if (changed.has('battle') || changed.has('monsters')) {
       refreshTokensTab($('#battleSide'));
     }
   });
@@ -544,7 +544,7 @@ function bindInput() {
     if (d?.kind === 'token' && Math.abs(e.clientX - d.sx) + Math.abs(e.clientY - d.sy) > 4) d.moved = true;
 
     const inside = mx >= 0 && my >= 0 && mx <= rect.width && my <= rect.height;
-    if (!inside && !d) { if (ui.hover) { ui.hover = null; tip.style.display = 'none'; hideArt(); dirty = true; } return; }
+    if (!inside && !d) { if (ui.hover) { ui.hover = null; tip.style.display = 'none'; artCard.hide(); dirty = true; } return; }
 
     const { c, r, x, y } = screenToCell(mx, my);
     const t = inMap(c, r) ? tokenAt(c, r) : null;
@@ -553,7 +553,7 @@ function bindInput() {
     if (d?.kind === 'paint' && changed) paintAt(c, r, d.erase);
     if (changed) dirty = true;
     updateTip(e.clientX - rect.left, e.clientY - rect.top, t);
-    updateArt(mx, my, d?.kind === 'token' && d.moved ? null : t);
+    artCard.update(mx, my, d?.kind === 'token' && d.moved ? null : t, W(), H());
     $('#coordDisplay') && ($('#coordDisplay').textContent = inMap(c, r) ? `${colLabel(c)}${r + 1}` : '—');
   });
 
@@ -579,7 +579,7 @@ function bindInput() {
     dirty = true;
   });
 
-  canvas.addEventListener('mouseleave', () => { tip.style.display = 'none'; hideArt(); });
+  canvas.addEventListener('mouseleave', () => { tip.style.display = 'none'; artCard.hide(); });
 
   canvas.addEventListener('wheel', e => {
     e.preventDefault();
@@ -674,11 +674,7 @@ function updateTip(x, y, t) {
       }
     }
   } else if (t) {
-    const exact = !t.redacted && (isDM() || t.isPC || canControl(t));
-    const desc = healthLabel(t);
-    html = `<b>${escapeHtml(t.name)}</b>${t.hidden ? ' <i>(hidden)</i>' : ''}<br>` +
-      (exact ? `HP ${t.hp}/${t.maxHp}${t.tempHp ? ` (+${t.tempHp})` : ''} · AC ${t.ac ?? '?'}` : desc) +
-      (t.conditions.length ? `<br><small>${t.conditions.map(escapeHtml).join(', ')}</small>` : '');
+    html = tokenTipHtml(t, isDM() || t.isPC || canControl(t));
   }
   if (!html) { tip.style.display = 'none'; return; }
   tip.innerHTML = html;
@@ -686,29 +682,6 @@ function updateTip(x, y, t) {
   tip.style.left = Math.min(x + 16, W() - 200) + 'px';
   tip.style.top = (y + 16) + 'px';
 }
-
-// Monster portrait card (1:2) shown while hovering a token that has art.
-// It sits above the cursor so it doesn't cover the stats tooltip below it.
-const ART_W = 150, ART_H = 300;
-
-function updateArt(x, y, t) {
-  const art = monsterArt(t);
-  if (!art) { hideArt(); return; }
-  if (artCard.dataset.url !== art.url) {
-    artCard.dataset.url = art.url;
-    artCard.firstChild.src = art.url;
-    artCard.classList.toggle('scene', art.scene);
-  }
-  artCard.lastChild.textContent = t.name;
-  let left = x + 16, top = y - ART_H - 12;
-  if (top < 8) { left = x - ART_W - 16; top = y - ART_H / 2; }   // no room above: go left of the cursor
-  if (left + ART_W > W() - 8) left = x - ART_W - 16;
-  artCard.style.left = Math.max(8, left) + 'px';
-  artCard.style.top = Math.max(8, Math.min(top, H() - ART_H - 8)) + 'px';
-  artCard.style.display = 'flex';
-}
-
-function hideArt() { artCard.style.display = 'none'; }
 
 // ------------------------------------------------------------
 // Targeting

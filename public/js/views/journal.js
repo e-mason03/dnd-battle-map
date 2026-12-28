@@ -222,7 +222,7 @@ function editNpc(n) {
       h('div', { class: 'span2' }, field('Notes (players can see)', f.notes)),
       h('div', { class: 'span2' }, field('DM secrets', f.dmNotes)),
       field('AC', f.ac), field('Max HP', f.maxHp), field('Speed', f.speed), field('Initiative bonus', f.initBonus),
-      h('div', { class: 'span2' }, field('Actions (for battle)', f.actions, 'Name | melee/ranged/spell/save:dex/heal/auto | to-hit or DC | damage type | range ft | area (20, 15 cone, 60 line, 10 cube) | flags')),
+      h('div', { class: 'span2' }, field('Actions (for battle)', f.actions, 'Name | melee/ranged/spell/save:dex/heal/auto | to-hit or DC | damage (1d8+3 piercing, 2d6 fire) | range ft | area (20, 15 cone, 60 line, 10 cube) | flags')),
       field('Token color', f.color), field('Portrait', portraitBtn),
       h('label', { class: 'check' }, f.hidden, 'Hidden from players'), h('label', { class: 'check' }, f.dead, 'Deceased')),
     actions: [{ label: 'Cancel' }, {

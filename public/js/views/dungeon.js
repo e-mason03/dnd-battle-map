@@ -21,7 +21,8 @@ import { uid, escapeHtml } from '../core/util.js';
 import { h, $, toast, openModal, confirmDialog, promptDialog, field } from '../ui/dom.js';
 import { drawScene, colLabel } from './battleRender.js';
 import { reachable, buildPath, cellKey } from './pathing.js';
-import { logLine, openCustomMonster } from './battlePanels.js';
+import { logLine, openCustomMonster, customMonsterTiles, openTokenEditor } from './battlePanels.js';
+import { createArtCard, tokenTipHtml } from './tokenInfo.js';
 import * as fx from './fx.js';
 import { PRESET_DUNGEONS, presetDungeonOp } from '../maps/dungeons.js';
 
@@ -44,7 +45,7 @@ const ui = {
   panel: null,
 };
 
-let canvas, ctx, wrap, tip, hint, hud, info, voteEl, trapEl, mapEl, mapCanvas, mapCtx, torchMenu, emptyEl, sideEl;
+let canvas, ctx, wrap, tip, artCard, hint, hud, info, voteEl, trapEl, mapEl, mapCanvas, mapCtx, torchMenu, emptyEl, sideEl;
 let dirty = true;
 let rev = 0;                        // bumps on every dungeon change (ground cache key)
 let centeredOn = null;              // location the camera was last fitted to
@@ -60,6 +61,7 @@ export function mountDungeon(root) {
   canvas = h('canvas', { class: 'battle-canvas' });
   ctx = canvas.getContext('2d');
   tip = h('div', { class: 'map-tip' });
+  artCard = createArtCard();
   hint = h('div', { class: 'map-hint' });
   hud = h('div', { class: 'dungeon-hud' });
   info = h('div', { class: 'dungeon-info' });
@@ -70,7 +72,7 @@ export function mountDungeon(root) {
   mapEl = h('div', { class: 'dmap', hidden: true }, mapCanvas);
   torchMenu = h('div', { class: 'torch-menu', hidden: true });
   emptyEl = h('div', { class: 'dungeon-empty', hidden: true });
-  wrap = h('div', { class: 'battle-stage dungeon-stage' }, canvas, hud, info, voteEl, trapEl, mapEl, torchMenu, emptyEl, tip, hint);
+  wrap = h('div', { class: 'battle-stage dungeon-stage' }, canvas, hud, info, voteEl, trapEl, mapEl, torchMenu, emptyEl, tip, artCard.el, hint);
   sideEl = h('aside', { class: 'side-panel' });
   root.append(h('div', { class: 'battle-layout' }, wrap, sideEl));
 
@@ -92,7 +94,7 @@ export function mountDungeon(root) {
       noticeTrap();
       dirty = true;
     }
-    if (changed.has('*') || changed.has('dungeon') || changed.has('party') || changed.has('log') || changed.has('meta')) buildSide();
+    if (changed.has('*') || changed.has('dungeon') || changed.has('party') || changed.has('log') || changed.has('meta') || changed.has('monsters')) buildSide();
   });
 
   onOp((op, { local }) => {
@@ -862,6 +864,7 @@ function bindInput() {
     if (t) {
       const mine = t.charId ? controls(t.charId) : isDM();
       ui.selected = t.id;
+      if (e.detail === 2 && !t.charId && isDM()) { editMonster(t.id); renderHud(); dirty = true; return; }
       if (mine && isCurrent(loc) || (!t.charId && isDM())) ui.drag = { kind: 'token', id: t.id, sx: e.clientX, sy: e.clientY, moved: false };
       renderHud();
       dirty = true;
@@ -887,7 +890,7 @@ function bindInput() {
     }
     if (d?.kind === 'token' && Math.abs(e.clientX - d.sx) + Math.abs(e.clientY - d.sy) > 4) d.moved = true;
     const inside = mx >= 0 && my >= 0 && mx <= rect.width && my <= rect.height;
-    if (!loc || (!inside && !d)) { if (ui.hover) { ui.hover = null; tip.style.display = 'none'; dirty = true; } return; }
+    if (!loc || (!inside && !d)) { if (ui.hover) { ui.hover = null; tip.style.display = 'none'; artCard.hide(); dirty = true; } return; }
     const { c, r, x, y } = screenToCell(mx, my);
     const arrow = arrowHit(loc, mx, my);
     const changed = !ui.hover || ui.hover.c !== c || ui.hover.r !== r || ui.hover.arrow !== arrow;
@@ -896,6 +899,7 @@ function bindInput() {
     if (changed) dirty = true;
     canvas.style.cursor = arrow ? 'pointer' : '';
     updateTip(loc, mx, my);
+    artCard.update(mx, my, arrow || (d?.kind === 'token' && d.moved) || !inLoc(loc, c, r) ? null : tokenAt(loc, c, r), W(), H());
     const cd = $('#coordDisplay');
     if (cd) cd.textContent = inLoc(loc, c, r) ? `${loc.name} · ${colLabel(c)}${r + 1}` : '—';
   });
@@ -919,7 +923,7 @@ function bindInput() {
     dirty = true;
   });
 
-  canvas.addEventListener('mouseleave', () => { tip.style.display = 'none'; });
+  canvas.addEventListener('mouseleave', () => { tip.style.display = 'none'; artCard.hide(); });
 
   canvas.addEventListener('wheel', e => {
     e.preventDefault();
@@ -981,7 +985,7 @@ function updateTip(loc, x, y) {
     const t = tokenAt(loc, hv.c, hv.r);
     if (t) {
       const v = tokenView(store.state, t);
-      html = `<b>${escapeHtml(v.name || '')}</b>${t.hidden ? ' <i>(hidden)</i>' : ''}`;
+      html = tokenTipHtml(v, isDM() || v.isPC);
       if (t.charId) html += `<br><small>🔥 ${escapeHtml(torchLabel(t.charId))}${v.darkvision ? ` · darkvision ${v.darkvision} ft` : ''}</small>`;
     }
   }
@@ -1024,10 +1028,33 @@ function placeMonster(loc, tool, c, r) {
     type: 'dungeon.addToken', token: {
       id: 'dm-' + uid(8), loc: loc.id, type: m.type, name: same ? `${base} ${same + 1}` : base, col: c, row: r, size: m.size || 1,
       color: m.color, hp: m.hp, maxHp: m.hp, ac: m.ac, speed: m.speed ?? 30, initBonus: m.initBonus ?? 1, side: m.side || 'enemy', darkvision: m.darkvision || 0,
-      actions: parseActionText(m.actions), saves: { ...(m.saves || {}) }, conditions: [], hidden: tool.custom ? !!m.hidden : ui.placeHidden,
+      actions: parseActionText(m.actions), saves: { ...(m.saves || {}) }, conditions: [], hidden: !!(tool.custom?.hidden ?? ui.placeHidden),
       ...(m.attacksPerAction > 1 && { attacksPerAction: m.attacksPerAction }), ...(m.art && { art: m.art }),
     },
   });
+}
+
+// DM: the battle map's token editor, on a dungeon monster
+const monsterHost = {
+  get: id => dungeon().tokens[id],
+  grid: () => dungeon().locations[shownLoc().id],
+  others: () => drawTokens(shownLoc()),
+  update: (id, patch) => dispatch({ type: 'dungeon.updateToken', id, patch }),
+  add: token => dispatch({ type: 'dungeon.addToken', token: { ...token, id: 'dm-' + uid(8) } }),
+  remove: id => { dispatch({ type: 'dungeon.removeToken', id }); ui.selected = null; },
+};
+const editMonster = id => openTokenEditor(id, monsterHost);
+
+// DM: the monsters in a location, to select, edit, hide or remove
+function monsterList(loc) {
+  const monsters = Object.values(dungeon().tokens).filter(x => x.loc === loc.id);
+  if (!monsters.length) return null;
+  return h('div', { class: 'list' }, monsters.map(m => h('div', { class: 'roster-row compact' + (ui.selected === m.id ? ' selected' : '') },
+    h('span', { class: 'grow', onclick: () => { ui.selected = m.id; dirty = true; buildSide(); } }, m.name, ' ',
+      h('small', {}, `${m.hp}/${m.maxHp} HP · ${colLabel(m.col)}${m.row + 1}${m.hidden ? ' · hidden' : ''}`)),
+    h('button', { class: 'icon-btn', title: 'View / edit stats', onclick: () => editMonster(m.id) }, '✎'),
+    h('button', { class: 'icon-btn', title: m.hidden ? 'Show to players' : 'Hide from players', onclick: () => dispatch({ type: 'dungeon.updateToken', id: m.id, patch: { hidden: !m.hidden } }) }, m.hidden ? '🙈' : '👁'),
+    h('button', { class: 'icon-btn', title: 'Remove', onclick: () => dispatch({ type: 'dungeon.removeToken', id: m.id }) }, '✕'))));
 }
 
 // DM: fight in the current location on the Battle tab — its walls, the
@@ -1104,6 +1131,9 @@ function explorePanel() {
   out.push(h('p', { class: 'hint' }, 'A torch burns for an hour (six turns): bright light 20 ft, dim light 20 ft more. Each trip through a doorway takes one turn. Leaving the dungeon, or going somewhere nobody has been, needs everyone\'s agreement.'));
 
   if (isDM()) {
+    const here = shownLoc();
+    const list = here && monsterList(here);
+    if (list) out.push(h('div', { class: 'section-title' }, `Monsters: ${here.name}`), list, h('p', { class: 'hint' }, 'Double-click a monster on the map to view or edit its stats.'));
     out.push(h('div', { class: 'section-title' }, 'DM'),
       loc ? h('button', { class: 'btn wide', onclick: fightHere }, '⚔ Fight here (to the Battle tab)') : null,
       Object.keys(d.locations).length ? h('button', { class: 'btn wide', onclick: () => (loc ? dispatch({ type: 'dungeon.setCurrent', loc: null }) : dispatch({ type: 'dungeon.travel' })) }, loc ? '🚪 Take the party out of the dungeon' : '🚪 Take the party in') : null,
@@ -1170,23 +1200,25 @@ function buildPanel() {
     h('p', { class: 'hint' }, 'Right-drag erases. Torch and Fire features light the room; doors block sight.'));
 
   // The same monsters as the battle map's builder, plus a custom stat block
-  const monsters = Object.values(d.tokens).filter(x => x.loc === loc.id);
+  const placeCustom = custom => setTool({ mode: 'place', custom });
   const placing = type => t.mode === 'place' && t.monster === type;
   out.push(h('div', { class: 'section-title row-title' }, 'Monsters',
       h('button', {
         class: 'btn tiny' + (t.mode === 'place' && t.custom ? ' active' : ''), title: 'Make a monster with your own stats and place it',
-        onclick: () => openCustomMonster({ hidden: ui.placeHidden, onPlace: custom => setTool({ mode: 'place', custom }) }),
+        onclick: () => openCustomMonster({ hidden: ui.placeHidden, onPlace: placeCustom }),
       }, '＋ Custom')),
     h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: ui.placeHidden, onchange: e => { ui.placeHidden = e.target.checked; } }), 'Place hidden'),
     h('div', { class: 'grid-3' }, MONSTER_TOKENS.map(m => h('button', {
       class: 'tool-btn' + (placing(m.type) ? ' selected' : ''), title: `${m.label} — ${m.hp} HP, AC ${m.ac}`,
       onclick: () => setTool(placing(m.type) ? { mode: 'select' } : { mode: 'place', monster: m.type }),
-    }, h('div', { class: 'token-circle', style: { background: m.color } }, m.abbr), h('span', {}, m.label)))),
-    monsters.length ? h('div', { class: 'list' }, monsters.map(m => h('div', { class: 'roster-row compact' + (ui.selected === m.id ? ' selected' : '') },
-      h('span', { class: 'grow', onclick: () => { ui.selected = m.id; dirty = true; buildSide(); } }, m.name, ' ', h('small', {}, `${colLabel(m.col)}${m.row + 1}${m.hidden ? ' · hidden' : ''}`)),
-      h('button', { class: 'icon-btn', title: m.hidden ? 'Show to players' : 'Hide from players', onclick: () => dispatch({ type: 'dungeon.updateToken', id: m.id, patch: { hidden: !m.hidden } }) }, m.hidden ? '🙈' : '👁'),
-      h('button', { class: 'icon-btn', title: 'Remove', onclick: () => dispatch({ type: 'dungeon.removeToken', id: m.id }) }, '✕')))) : null,
-    h('p', { class: 'hint' }, 'Players see monsters only while the party can see their square. Drag to move them.'),
+    }, h('div', { class: 'token-circle', style: { background: m.color } }, m.abbr), h('span', {}, m.label))),
+      customMonsterTiles({
+        isPlacing: m => t.mode === 'place' && t.custom?.id === m.id,
+        onPick: m => setTool(t.mode === 'place' && t.custom?.id === m.id ? { mode: 'select' } : { mode: 'place', custom: m }),
+        dialog: { hidden: ui.placeHidden, onPlace: placeCustom },
+      })),
+    monsterList(loc),
+    h('p', { class: 'hint' }, 'Players see monsters only while the party can see their square. Drag to move them; double-click one to view or edit its stats.'),
     ...trapSection(loc));
 
   out.push(h('div', { class: 'section-title' }, 'Map'),

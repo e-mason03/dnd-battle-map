@@ -113,7 +113,8 @@ cancelled only before the first die is rolled. The DM's rolls stay instant.
 
 **Action line format** (tokens, NPCs, manual characters):
 `Name | melee/ranged/spell/save:dex/heal/auto | to-hit or DC | dice type | range ft | area | flags`
-where area is a radius (`20`) or size and shape (`15 cone`, `100 line`, `10 cube`), and
+where dice type may list several damages in one hit (`1d8+3 piercing, 2d6 fire`: rolled and logged
+by type, applied as one amount), area is a radius (`20`) or size and shape (`15 cone`, `100 line`, `10 cube`), and
 flags are `bonus`, `slot:N`, `pact`, `targets:N`, `nohalf`, `conc`, `up:1d6` (extra dice
 per slot level above the spell's), `up:target` (extra target per level), `thrown:N` (a melee weapon that can also be thrown
 N ft), `cond:<name>`
@@ -123,6 +124,12 @@ Lay on Hands pool; the amount is chosen when used). D&D Beyond
 imports fill in shapes, concentration, upcasting and darkvision. Spells with several
 shots (darts, rays, comets…) get their count and `up:target` from the description
 ("three … comets", "one more comet for each slot level above 1st").
+
+**Custom monsters** (section `monsters`, DM only, never sent to players) — ＋ Custom on the Battle
+or Dungeon tab makes a stat block, optionally starting from another monster. It joins the monster
+list on both tabs (`monster.upsert`), where its ✎ edits or deletes it. Tokens are copies: later
+changes to the list leave placed ones alone. Players who may edit the map can place a custom
+monster but don't keep a list.
 
 **Hexcrawl** — flat/pointy hex grid, terrain + icon + label painting, per-hex public
 and DM notes, map-image upload with size/offset/scale alignment, fog of war, party
@@ -173,7 +180,9 @@ as the op itself. Remembered cells show the room as last seen, without its creat
 *Build* (DM): new entrance rooms, exits (new room / hallway, an existing location with a free
 opposite wall, or out of the dungeon), doorway positions, walls / terrain / features, light,
 notes, map position, reveal / forget, and monsters (the battle map's whole monster list,
-`MONSTER_TOKENS`, and its ＋ Custom stat-block dialog). *Forget all* (one location) or *Forget the whole dungeon* (`dungeon.reveal`, `all: false`)
+`MONSTER_TOKENS`, and the DM's custom monsters). Double-clicking a monster, or ✎ in the monster
+list (Build and Explore), opens the battle map's token editor on it; hovering shows its HP, AC,
+conditions and portrait. *Forget all* (one location) or *Forget the whole dungeon* (`dungeon.reveal`, `all: false`)
 makes locations unexplored again: dark, off the players' dungeon map (they get the whole section),
 and heading back in needs a vote; what the party sees right now stays seen.
 *Hidden traps* (`dungeon.traps`, DM-placed with a name, save ability, DC, and optional damage

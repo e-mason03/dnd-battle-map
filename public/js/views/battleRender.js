@@ -459,7 +459,7 @@ function drawCrosshair(ctx, x, y, r, color, now) {
   ctx.restore();
 }
 
-function initials(name) {
+export function initials(name) {
   if (!name) return '';
   const w = name.split(/[^A-Za-z0-9]+/).filter(Boolean);
   if (!w.length) return name.slice(0, 2);

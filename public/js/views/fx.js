@@ -140,6 +140,8 @@ export function playAction(op, centerOf) {
       if (r.damage > 0) {
         shakes.set(r.targetId, { start: now() + delay, dur: 320 });
         if (!op.point) burst(to.x, to.y, color, delay, r.crit ? 22 : 12);
+        // Damage of several types: sparks for each of the others too
+        for (const p of (r.dmgParts || []).slice(1)) if (p.amount > 0) burst(to.x, to.y, colorFor(p.type), delay + 60, r.crit ? 16 : 9);
         if (r.crit) {
           effects.push({ kind: 'flash', start: t0 + delay, dur: 260 });
           addText(to.x, to.y - 0.35, 'CRITICAL!', '#ffd700', delay, true);

@@ -121,21 +121,21 @@ export const MONSTER_TOKENS = [
     saves: { str: 2, dex: -4, con: 5, int: -5, wis: -2, cha: -5 },
     actions: 'Pseudopod | melee | 4 | 3d6 acid | 5\nEngulf | save:dex | 12 | 3d6 acid | 5 | | nohalf, cond:restrained\nDigest | auto | 0 | 6d6 acid | 5 | | bonus' },
   { type: 'npc',         label: 'NPC',         abbr: 'NP', color: '#2e6b8a', hp: 10, ac: 10, actions: 'Club | melee | 2 | 1d4 bludgeoning | 5' },
-  { type: 'humanoid', label: 'Bugbear', abbr: 'Bu', color: '#5C1E03', hp: 27, ac: 16, speed: 30, size: 1, darkvision: 60, initBonus: 2, 
+  // Bugbear (MM 2014, CR 1): Brute's extra die is included in the morningstar. The javelin is
+  // listed as its ranged attack; in melee it deals 2d6+2.
+  { type: 'bugbear',     label: 'Bugbear',     abbr: 'Bu', color: '#5c1e03', hp: 27, ac: 16, speed: 30, size: 1, darkvision: 60, initBonus: 2,
     saves: { str: 2, dex: 2, con: 1, int: -1, wis: 0, cha: -1 },
-    actions: 'Moringstar | melee | 4 | 2d8+2 piercing | 5\nJavelin | ranged | 4 | 1d6+2 piercing | 30'
-  },
-    // Spectator is listed with attacksPerAction: 2 because it can shoot two eye rays as one action. Also, it's flying (hovering).
-    // For now, the wounding ray will inflict max damage regardless of the save result. Need to manually deduct damage on successful saves.
-  { type: 'aberration', label: 'Spectator', abbr: 'Sp', color: '#327A3C', hp: 39, ac: 14, speed: 30, size: 1, darkvision: 120, initBonus: 2, attacksPerAction: 2,
+    actions: 'Morningstar | melee | 4 | 2d8+2 piercing | 5\nJavelin | ranged | 4 | 1d6+2 piercing | 30' },
+  // Spectator (MM 2014, CR 3): hovers, so the map uses its flying speed. Its action is one bite or
+  // up to two different eye rays; the first ray marks the action as used, so just roll the second.
+  // Confusion Ray has no matching condition: apply its effect by hand.
+  { type: 'spectator',   label: 'Spectator',   abbr: 'Sp', color: '#327a3c', hp: 39, ac: 14, speed: 30, size: 1, darkvision: 120, initBonus: 2,
     saves: { str: -1, dex: 2, con: 2, int: 1, wis: 2, cha: 0 },
-    actions: 'Bite | melee | 1 | 1d6-1 | 5\nConfusion Ray | save:wis | 13 | | 90\nParalyzing Ray | save:con | 13 | | 90 | | cond:paralyzed\nFear Ray | save:wis | 13 | | 90 | | cond:frightened\nWounding Ray | save:con | 13 | 3d10 necrotic | 90 | | nohalf'
-  },
-  {
-    type: 'fiend', label: 'Hellhound', abbr: "Hh", color: '#750101', hp: 45, ac: 15, speed: 50, size: 1, darkvision: 60, initBonus: 1, 
+    actions: 'Bite | melee | 1 | 1d6-1 piercing | 5\nConfusion Ray | save:wis | 13 | | 90 | | nohalf\nParalyzing Ray | save:con | 13 | | 90 | | nohalf, cond:paralyzed\nFear Ray | save:wis | 13 | | 90 | | nohalf, cond:frightened\nWounding Ray | save:con | 13 | 3d10 necrotic | 90' },
+  // Hellhound (MM 2014, CR 3): Fire Breath recharges on a 5-6 (not modelled).
+  { type: 'hellhound',   label: 'Hellhound',   abbr: 'Hh', color: '#750101', hp: 45, ac: 15, speed: 50, size: 1, darkvision: 60, initBonus: 1,
     saves: { str: 3, dex: 1, con: 2, int: -2, wis: 1, cha: -2 },
-    actions: 'Bite | melee | 5 | 1d8+3 piercing, 2d6 fire | 5\nFire Breath | ranged | save:dex | 12 | 6d6 fire | cone:15 | nohalf'
-  },
+    actions: 'Bite | melee | 5 | 1d8+3 piercing, 2d6 fire | 5\nFire Breath | save:dex | 12 | 6d6 fire | 15 | 15 cone' },
 ];
 
 export const ALL_TOKENS = [...PLAYER_TOKENS, ...MONSTER_TOKENS];
@@ -143,7 +143,7 @@ export const ALL_TOKENS = [...PLAYER_TOKENS, ...MONSTER_TOKENS];
 // Monster portraits shown when hovering a token (public/img/monsters/<slug>.jpg).
 // To add one, drop a resized image in that folder and list its slug here.
 export const MONSTER_ART = {
-  'bandit': 'Bandit', 'basilisk': 'Basilisk', 'bugbear': 'Bugbear','death-dog': 'Death Dog', 'goblin': 'Goblin', 'green-hag': 'Green Hag', 'hellhound': 'Hellhound', 'jackal': 'Jackal', 'lich': 'Lich',
+  'bandit': 'Bandit', 'basilisk': 'Basilisk', 'bugbear': 'Bugbear', 'death-dog': 'Death Dog', 'goblin': 'Goblin', 'green-hag': 'Green Hag', 'hellhound': 'Hellhound', 'jackal': 'Jackal', 'lich': 'Lich',
   'night-hag': 'Night Hag', 'ogre': 'Ogre', 'sandworm': 'Sandworm', 'skeleton': 'Skeleton', 'skeleton-archer': 'Skeleton Archer', 'spectator': 'Spectator', 'vampire': 'Vampire',
   'vampire-spawn': 'Vampire Spawn', 'wolf': 'Wolf', 'wyvern': 'Wyvern', 'zombie': 'Zombie',
 };
