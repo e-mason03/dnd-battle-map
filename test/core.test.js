@@ -1657,3 +1657,123 @@ test('Journal NPCs can stand in a dungeon; players see them only in sight, witho
   assert.deepEqual(Object.keys(seen), ['seen']);
   assert.deepEqual([seen.seen.name, seen.seen.hp, seen.seen.ac, seen.seen.actions], ['Sildar', undefined, undefined, undefined]);
 });
+
+const hitOp = (dmg, extra = {}) => op({ type: 'battle.action', actorId: 'pc', action: { name: 'Rapier', kind: 'melee', dmgType: 'piercing' },
+  results: [{ targetId: 'gob', targetName: 'Goblin', attack: { rolls: [15], value: 15, bonus: 5, total: 20 }, dmgRoll: dmg }], ...extra }, 'Pat');
+const removeHit = (s, o) => applyOp(s, op({ type: 'log.remove', entry: s.log.find(e => e.id.startsWith(o.id + ':') && e.kind !== 'death').id }));
+
+test('removing a hit takes it, and the death it caused, out of the log, stats and encounter', () => {
+  const s = withParty();
+  applyOp(s, op({ type: 'battle.combatStart', order: [{ id: 'pc', init: 10 }, { id: 'gob', init: 5 }], encId: 'e1', name: 'Fight' }));
+  const before = JSON.parse(JSON.stringify([s.stats, s.log, s.encounters]));
+  const kill = hitOp(9);
+  applyOp(s, kill);
+  assert.equal(s.stats.actors['pc:c1'].kills, 1);
+  assert.equal(s.encounters[0].kills.length, 1);
+  const rm = op({ type: 'log.remove', entry: s.log.at(-1).id });
+  assert.notEqual(canApply(rm, PLAYER, s), true, 'only the DM');
+  removeHit(s, kill);
+  assert.deepEqual([s.stats, s.log, s.encounters], before, 'as if it never happened');
+  assert.equal(s.battle.tokens.gob.hp, 0, 'HP stays');
+  assert.deepEqual(playerMessages(rm, {}, s).map(m => m.key), ['log', 'stats', 'encounters']);
+});
+
+test('removing hits in any order leaves the right totals and biggest hit', () => {
+  const orders = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]];
+  for (const dmg of [[3, 5, 4], [5, 3, 4], [4, 4, 6]]) for (const order of orders) {
+    const s = withParty();
+    s.battle.tokens.gob.hp = s.battle.tokens.gob.maxHp = 99;
+    s.stats.actors['pc:c1'] = { name: 'Aria', isPC: true, attacks: 1, hits: 1, crits: 0, fumbles: 0, dmgDealt: 2, dmgTaken: 0, healing: 0, kills: 0, downs: 0, spells: 0, maxHit: 2, maxHitDesc: 'old' };
+    const ops = dmg.map(d => hitOp(d));
+    ops.forEach(o => applyOp(s, o));
+    const left = [...dmg];
+    for (const i of order) {
+      removeHit(s, ops[i]);
+      left[i] = 0;
+      const a = s.stats.actors['pc:c1'];
+      assert.deepEqual([a.dmgDealt, a.maxHit], [2 + left.reduce((x, y) => x + y), Math.max(2, ...left)], `${dmg} removing ${order}`);
+    }
+    assert.equal(s.stats.actors['pc:c1'].maxHitDesc, 'old');
+  }
+});
+
+test('players never receive what a log entry would undo; old entries still come out of the log', () => {
+  const s = withParty();
+  const o = hitOp(3);
+  applyOp(s, o);
+  assert.ok(s.log.at(-1).undo);
+  assert.ok(!JSON.stringify([redactState(s), playerMessages(o, {}, s)]).includes('"undo"'));
+  delete s.log.at(-1).undo;                       // logged before this existed
+  const dealt = s.stats.actors['pc:c1'].dmgDealt;
+  removeHit(s, o);
+  assert.deepEqual([s.log.length, s.stats.actors['pc:c1'].dmgDealt], [0, dealt]);
+  applyOp(s, op({ type: 'log.add', text: 'A note' }));
+  applyOp(s, op({ type: 'log.remove', entry: s.log[0].id }));
+  assert.equal(s.log.length, 1, 'only attacks and heals can be removed');
+});
+
+test('test mode: the Battle tab works on a copy that is never sent', async () => {
+  const st = await import('../public/js/store.js');
+  const { store } = st;
+  const sent = [];
+  st.setSender(o => sent.push(o.type));
+  store.me = DM;
+  const room = store.state = withParty();
+  const before = JSON.stringify(room);
+  st.startTest();
+  assert.ok(st.inTest() && store.state !== room);
+  st.dispatch({ type: 'battle.paint', cells: [{ r: 0, c: 0, terrain: 'lava' }] });
+  st.dispatch(hitOp(9));
+  assert.deepEqual([store.state.map.cells[0][0].terrain, store.state.battle.tokens.gob.hp, store.state.log.length > 0], ['lava', 0, true]);
+  assert.deepEqual([sent, JSON.stringify(room)], [[], before], 'the room is untouched');
+  // Players carry on meanwhile; custom monsters are for keeps
+  st.receiveRemoteOp(op({ type: 'log.add', text: 'hello' }, 'Pat'));
+  assert.equal(room.log.length, 1);
+  st.dispatch({ type: 'monster.upsert', monster: { id: 'm', name: 'Blob' } });
+  assert.deepEqual([sent, room.monsters.m.name, store.state.monsters.m.name], [['monster.upsert'], 'Blob', 'Blob']);
+  // Other tabs are the real room
+  st.showTest(false);
+  assert.equal(store.state, room);
+  st.dispatch({ type: 'log.add', text: 'real' });
+  assert.deepEqual([sent.length, room.log.length], [2, 2]);
+  st.showTest(true);
+  assert.equal(store.state.map.cells[0][0].terrain, 'lava', 'the test is still there');
+  // A reconnect replaces the room's state, not the test
+  const fresh = withParty();
+  st.receiveState(fresh);
+  assert.equal(store.state.map.cells[0][0].terrain, 'lava');
+  st.endTest();
+  assert.ok(store.state === fresh && !st.testing());
+});
+
+test('clearing stats: a hero, a creature or a player\'s dice, without removing old hits taking them out twice', () => {
+  const s = withParty();
+  const kill = hitOp(9);
+  applyOp(s, kill);
+  const clear = what => op({ type: 'stats.clear', ...what });
+  assert.notEqual(canApply(clear({ actor: 'pc:c1' }), PLAYER, s), true);
+  assert.deepEqual(playerMessages(clear({ actor: 'x' }), {}, s).map(m => m.key), ['stats']);
+  applyOp(s, clear({ actor: 'pc:c1' }));
+  assert.equal(s.stats.actors['pc:c1'], undefined);
+  assert.equal(s.stats.party.kills, 0);
+  assert.equal(s.stats.actors['npc:goblin'].dmgTaken, 7, 'others keep theirs');
+  applyOp(s, clear({ dice: 'Pat' }));
+  assert.equal(s.stats.dice.Pat, undefined);
+
+  // New numbers, then the old hit is removed: only what is left of it goes
+  Object.assign(s.battle.tokens.gob, { hp: 7, conditions: [] });
+  applyOp(s, hitOp(8));
+  const now = JSON.parse(JSON.stringify(s.stats));
+  removeHit(s, kill);
+  assert.deepEqual([s.stats.actors['pc:c1'], s.stats.dice, s.stats.party], [now.actors['pc:c1'], now.dice, now.party]);
+  assert.equal(s.stats.actors['npc:goblin'].dmgTaken, 7);
+
+  // A creature's kills aren't foes slain; a hero going down is on the hero
+  applyOp(s, op({ type: 'battle.action', actorId: 'gob', action: { name: 'Bite', kind: 'melee' }, results: [{ targetId: 'pc', attack: { rolls: [15], value: 15, bonus: 5, total: 20 }, dmgRoll: 20 }] }));
+  assert.equal(s.stats.party.downs, 1);
+  applyOp(s, clear({ actor: 'npc:goblin' }));
+  assert.deepEqual([s.stats.actors['npc:goblin'], s.stats.party.downs, s.stats.party.kills], [undefined, 1, 1]);
+  applyOp(s, clear({ actor: 'pc:c1' }));
+  assert.deepEqual([s.stats.party.downs, s.stats.party.kills], [0, 0]);
+  applyOp(s, clear({ actor: 'toString' }));
+});

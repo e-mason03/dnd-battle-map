@@ -125,6 +125,17 @@ imports fill in shapes, concentration, upcasting and darkvision. Spells with sev
 shots (darts, rays, comets…) get their count and `up:target` from the description
 ("three … comets", "one more comet for each slot level above 1st").
 
+**Test mode** (DM, Battle tab, `store.js`) — 🧪 Test swaps the Battle tab onto a throwaway copy of the
+room: terrain, tokens, fights, dice rolls, log and stats all work, but no op is sent, players see
+nothing, and End test (or a reload) discards it. Other tabs keep showing and changing the real room,
+which goes on receiving everyone's ops in the background. Custom monsters and room settings are
+kept for real; saved maps can't be changed from a test. *Fight here* ends the test.
+
+**Removing hits** — the DM can remove an attack, spell or heal from the log (✕, Battle and Journal
+tabs; `log.remove`), with the deaths and concentration checks it logged. Its log entry keeps what it
+added to the stats, dice luck and encounter (`undo`, never sent to players), which is taken back
+out, the biggest hit included. HP, conditions and the adventure log are left alone.
+
 **Custom monsters** (section `monsters`, DM only, never sent to players) — ＋ Custom on the Battle
 or Dungeon tab makes a stat block, optionally starting from another monster. It joins the monster
 list on both tabs (`monster.upsert`), where its ✎ edits or deletes it. Tokens are copies: later
@@ -225,6 +236,10 @@ registry (attitude, location, portrait, secrets, stat block; placed from the Bat
 **Stats** — sessions, encounters, rounds, kills, downs, miles, days, dice rolled;
 awards (Butcher, Biggest Hit, Field Medic, Grim Reaper, Sharpshooter, Blessed/Cursed
 Dice, Nemesis…); leaderboards; a full numbers table; per-player dice luck.
+
+*Clearing* (DM, ✕ on a row; `stats.clear`): wipes a hero's or creature's combat numbers, or a
+player's dice luck. The party totals lose its downs and, for a hero, kills; the log and encounters
+stay. The Creatures table is shown to the DM only.
 
 **Dice tray** — build any pool; rolls broadcast to the table and feed the dice-luck
 stats; the DM can roll secretly. The *Checks* tab rolls ability checks, saving throws,

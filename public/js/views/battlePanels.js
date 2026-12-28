@@ -3,8 +3,8 @@
 // token editor, map management and the start-combat dialog
 // ============================================================
 
-import { store, dispatch, isDM, canEdit, myToken, fileUrl } from '../store.js';
-import { tokenView, makeCells } from '../core/ops.js';
+import { store, dispatch, isDM, canEdit, myToken, fileUrl, inTest, startTest, endTest } from '../store.js';
+import { tokenView, makeCells, canRemoveEntry } from '../core/ops.js';
 import { parseActionText, actionsToText, npcToken } from '../core/actions.js';
 import { rollD20 } from '../core/dice.js';
 import { uid, ABILITIES } from '../core/util.js';
@@ -36,7 +36,7 @@ export function buildSidebar(root) {
   const tabs = h('div', { class: 'side-tabs' },
     editor ? tabBtn('build', 'Build') : null, tabBtn('tokens', 'Tokens'), tabBtn('log', 'Log'));
   const body = h('div', { class: 'side-body' });
-  root.append(tabs, body);
+  root.append(...[tabs, isDM() ? testBar() : null, body].filter(Boolean));
 
   body.append(...{ build: buildTab, tokens: tokensTab, log: logTab }[tab]().filter(Boolean));
 
@@ -47,6 +47,25 @@ export function buildSidebar(root) {
   function tabBtn(key, label) {
     return h('button', { class: 'side-tab' + (tab === key ? ' active' : ''), onclick: () => { tab = key; buildSidebar(root); } }, label);
   }
+}
+
+// DM: Test mode, a copy of the battle to try things out on (see store.js)
+function testBar() {
+  if (!inTest()) {
+    return h('div', { class: 'test-bar' }, h('button', {
+      class: 'btn small wide', title: 'Try out terrain, monsters and fights on a copy of this map. Players don\'t see it and nothing is logged or saved.',
+      onclick: () => { startTest(); toast('Test started: this is a copy, nothing here is saved'); },
+    }, '🧪 Test'));
+  }
+  return h('div', { class: 'test-bar on' },
+    h('div', { class: 'grow' }, h('b', {}, '🧪 Testing on a copy'), h('small', {}, 'Players can\'t see this. The map, HP, log and stats go back when you end it.')),
+    h('button', { class: 'btn small primary', onclick: () => { endTest(); toast('Test ended: the real battle is back'); } }, 'End test'));
+}
+
+// Saved maps belong to the room, so a test leaves them alone
+function blockedByTest() {
+  if (inTest()) toast('End the test to change your saved maps. Export JSON keeps a map you made here.', true);
+  return inTest();
 }
 
 // The token list reflects live positions/HP/hidden state, so it redraws on
@@ -181,9 +200,10 @@ function savedMaps() {
     ...names.map(n => h('div', { class: 'list-row' },
       h('span', { class: 'grow' }, n),
       h('button', { class: 'btn small', onclick: async () => { if (await confirmDialog(`Load "${n}"? The current map will be replaced.`, 'Load')) dispatch({ type: 'battle.loadMap', name: n }); } }, 'Load'),
-      h('button', { class: 'icon-btn', title: 'Delete', onclick: async () => { if (await confirmDialog(`Delete saved map "${n}"?`, 'Delete', true)) dispatch({ type: 'battle.deleteMap', name: n }); } }, '🗑'))),
+      h('button', { class: 'icon-btn', title: 'Delete', onclick: async () => { if (!blockedByTest() && await confirmDialog(`Delete saved map "${n}"?`, 'Delete', true)) dispatch({ type: 'battle.deleteMap', name: n }); } }, '🗑'))),
     names.length ? null : h('p', { class: 'hint' }, 'Prep encounters ahead of time and load them here.'),
     h('button', { class: 'btn wide', onclick: async () => {
+      if (blockedByTest()) return;
       const name = await promptDialog('Save map', 'Name', `Map ${names.length + 1}`);
       if (!name) return;
       const withTokens = await confirmDialog('Include the non-player tokens currently on the map?', 'Include tokens');
@@ -543,10 +563,17 @@ function logTab() {
   ];
 }
 
+async function removeEntry(e) {
+  const stats = e.undo ? 'Its damage, kills and rolls come out of the stats too.' : 'It was logged before hits could be undone, so the stats keep its numbers.';
+  if (!await confirmDialog(`Remove "${e.text}" from the log? ${stats} HP and conditions stay as they are.`, 'Remove', true)) return;
+  dispatch({ type: 'log.remove', entry: e.id });
+}
+
 export function logLine(e) {
   return h('div', { class: 'log-line kind-' + e.kind },
     h('span', { class: 'ic' }, LOG_ICON[e.kind] || '•'),
-    h('div', { class: 'grow' }, h('div', {}, e.text), h('small', {}, fmtTime(e.ts), e.kind === 'note' && e.by ? ` · ${e.by}` : '')));
+    h('div', { class: 'grow' }, h('div', {}, e.text), h('small', {}, fmtTime(e.ts), e.kind === 'note' && e.by ? ` · ${e.by}` : '')),
+    isDM() && canRemoveEntry(e) ? h('button', { class: 'icon-btn log-remove', title: 'Remove from the log and stats', onclick: () => removeEntry(e) }, '✕') : null);
 }
 
 // ------------------------------------------------------------

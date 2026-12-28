@@ -29,6 +29,69 @@ export function emit(sections) {
   }
 }
 
+// ------------------------------------------------------------
+// Test mode (DM, Battle tab): the tab works on a throwaway copy of the room.
+// Nothing done there is sent; the room's own state keeps up in the background
+// and is what every other tab shows and changes.
+// ------------------------------------------------------------
+
+let sandbox = null;    // the copy, while a test is on
+let live = null;       // the room's state, while the copy is what's shown
+
+export const testing = () => !!sandbox;         // a test is on
+export const inTest = () => !!live;             // …and on screen
+
+// Setup that isn't part of the test: saved for real even from the sandbox
+const KEPT_OPS = new Set(['monster.upsert', 'monster.remove', 'room.settings']);
+const clone = x => JSON.parse(JSON.stringify(x));
+
+export function startTest() {
+  if (sandbox || !isDM()) return;
+  sandbox = clone(store.state);
+  live = store.state;
+  store.state = sandbox;
+  emit(['*']);
+}
+
+export function endTest() {
+  if (!sandbox) return;
+  if (live) store.state = live;
+  sandbox = live = null;
+  emit(['*']);
+}
+
+// The Battle tab came on screen, or left it
+export function showTest(visible) {
+  if (!sandbox || visible === !!live) return;
+  if (visible) {
+    // Pick up what was prepared on the other tabs meanwhile
+    for (const k of ['meta', 'maps', 'npcs', 'monsters']) sandbox[k] = clone(store.state[k]);
+    for (const [id, ch] of Object.entries(store.state.party.chars)) sandbox.party.chars[id] ||= clone(ch);
+    live = store.state;
+    store.state = sandbox;
+  } else {
+    store.state = live;
+    live = null;
+  }
+  emit(['*']);
+}
+
+// The room's messages always go to its own state, on screen or not
+export function receiveState(state) {
+  if (live) { live = state; return; }
+  store.state = state;
+  emit(['*']);
+}
+export function receiveSection(key, value) {
+  if (live) { live[key] = value; return; }
+  store.state[key] = value;
+  emit([key]);
+}
+export function receiveRemoteOp(op) {
+  if (!live) { receiveOp(op, false); return; }
+  try { applyOp(live, op); } catch (e) { console.warn('Could not apply op', op.type, e); }
+}
+
 export function receiveOp(op, local) {
   let touched;
   try {
@@ -52,6 +115,14 @@ export function dispatch(op, { optimistic = true } = {}) {
   op.id ||= uid(8);
   op.ts ||= Date.now();
   op.by = store.me?.name;
+  if (live) {
+    const kept = KEPT_OPS.has(op.type) && clone(op);
+    receiveOp(op, true);
+    if (!kept) return;
+    applyOp(live, clone(kept));
+    sender?.(kept);
+    return;
+  }
   if (optimistic) receiveOp(op, true);
   sender?.(op);
 }

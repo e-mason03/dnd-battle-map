@@ -316,6 +316,8 @@ const TOUCHES = {
   'party.claim': ['party'], 'party.gold': ['party', 'log'], 'party.item': ['party'], 'party.itemRemove': ['party'], 'party.itemMove': ['party'],
   'npc.upsert': ['npcs', 'adventure'], 'npc.remove': ['npcs'],
   'monster.upsert': ['monsters'], 'monster.remove': ['monsters'],
+  'log.remove': ['log', 'stats', 'encounters'],
+  'stats.clear': ['stats', 'log'],
   'log.add': ['log'], 'dice.roll': ['log', 'stats'],
   'adventure.add': ['adventure', 'stats'], 'adventure.update': ['adventure'], 'adventure.remove': ['adventure', 'stats'],
   'encounter.update': ['encounters'], 'encounter.remove': ['encounters'],
@@ -339,7 +341,7 @@ export const touchedSections = op => TOUCHES[op.type] || [];
 
 const DM_ONLY = new Set([
   'battle.setTokens', 'battle.setVision', 'battle.combatStart', 'battle.combatEnd', 'battle.combatPrev', 'battle.saveMap', 'battle.loadMap',
-  'battle.deleteMap', 'hex.config', 'hex.advanceDay', 'hex.moveParty', 'hex.moveCaravan', 'hex.setMany', 'npc.upsert', 'npc.remove', 'monster.upsert', 'monster.remove',
+  'battle.deleteMap', 'hex.config', 'hex.advanceDay', 'hex.moveParty', 'hex.moveCaravan', 'hex.setMany', 'npc.upsert', 'npc.remove', 'monster.upsert', 'monster.remove', 'log.remove', 'stats.clear',
   'room.settings', 'encounter.update', 'encounter.remove', 'party.removeChar',
   'dungeon.addLocation', 'dungeon.updateLocation', 'dungeon.removeLocation', 'dungeon.setExit', 'dungeon.paint',
   'dungeon.reveal', 'dungeon.setCurrent', 'dungeon.advance', 'dungeon.addToken', 'dungeon.updateToken',
@@ -460,6 +462,79 @@ export function applyOp(state, op) {
   return touchedSections(op);
 }
 
+// What a 'battle.action' added to the stats, kept on its log entry as `undo`
+// (DM only) so that 'log.remove' can take exactly that back out.
+const numbersAdded = (before = {}, after) => {
+  const out = {};
+  for (const [k, v] of Object.entries(after)) {
+    if (typeof v === 'number' && k !== 'maxHit' && v !== (before[k] || 0)) out[k] = v - (before[k] || 0);
+  }
+  return out;
+};
+const eachAdded = (before, after) => Object.fromEntries(Object.entries(after)
+  .map(([k, v]) => [k, numbersAdded(before[k], v)]).filter(([, d]) => Object.keys(d).length));
+
+function recordUndo(s, op, act) {
+  const before = JSON.parse(JSON.stringify(s.stats));
+  const enc = currentEncounter(s);
+  const damage = { ...enc?.damage }, kills = enc?.kills.length || 0;
+  act();
+  const entry = s.log.findLast(e => e.id.startsWith(op.id + ':') && REMOVABLE.has(e.kind));
+  if (!entry) return;
+  const undo = entry.undo = { actors: eachAdded(before.actors, s.stats.actors), dice: eachAdded(before.dice, s.stats.dice), party: numbersAdded(before.party, s.stats.party) };
+  if (enc) undo.enc = { id: enc.id, damage: numbersAdded(damage, enc.damage), kills: enc.kills.slice(kills) };
+  // Biggest hit: this action's own, and the record it broke (if it did)
+  const actor = s.battle.tokens[op.actorId];
+  const key = actor ? statKeyFor(actor) : 'npc:' + String(op.actorName || 'Unknown').toLowerCase();
+  const best = (op.results || []).reduce((m, r) => ((r.damage || 0) > (m?.damage || 0) ? r : m), null);
+  const now = s.stats.actors[key], was = before.actors[key];
+  if (best && now) {
+    undo.hit = { key, n: best.damage, desc: `${op.action.name} → ${best.targetName || 'target'}` };
+    if (now.maxHit > (was?.maxHit || 0)) {
+      undo.hit.desc = now.maxHitDesc;
+      undo.record = { n: was?.maxHit || 0, desc: was?.maxHitDesc || '', op: was?.maxHitOp || null };
+      now.maxHitOp = op.id;
+    }
+  }
+}
+
+function takeBack(from, added) {
+  for (const [k, n] of Object.entries(added || {})) if (k in from) from[k] = Math.max(0, from[k] - n);
+}
+const isBlank = o => Object.values(o).every(v => typeof v !== 'number' || v === 0);
+
+function undoStats(s, opId, undo) {
+  const { actors, dice, party } = s.stats;
+  for (const [k, d] of Object.entries(undo.actors)) if (actors[k]) takeBack(actors[k], d);
+  for (const [k, d] of Object.entries(undo.dice)) if (dice[k]) { takeBack(dice[k], d); if (isBlank(dice[k])) delete dice[k]; }
+  takeBack(party, undo.party);
+  if (undo.record) {
+    // Later records that broke this one now stand on what came before it
+    for (const e of s.log) if (e.undo?.record?.op === opId) e.undo.record = undo.record;
+    const a = actors[undo.hit.key];
+    if (a?.maxHitOp === opId) {
+      const next = s.log.reduce((m, e) => (e.undo?.hit?.key === undo.hit.key && e.undo.hit.n > m.n
+        ? { ...e.undo.hit, op: e.id.slice(0, e.id.lastIndexOf(':')), from: e } : m), undo.record);
+      if (next.from) next.from.undo.record = undo.record;
+      Object.assign(a, { maxHit: next.n, maxHitDesc: next.desc, maxHitOp: next.op });
+    }
+  }
+  for (const k of Object.keys(undo.actors)) if (actors[k] && isBlank(actors[k])) delete actors[k];
+  const enc = undo.enc && s.encounters.find(e => e.id === undo.enc.id);
+  if (enc) {
+    takeBack(enc.damage, undo.enc.damage);
+    for (const k of Object.keys(undo.enc.damage)) if (!enc.damage[k]) delete enc.damage[k];
+    for (const k of undo.enc.kills) {
+      const i = enc.kills.findIndex(x => x.by === k.by && x.target === k.target);
+      if (i >= 0) enc.kills.splice(i, 1);
+    }
+  }
+}
+
+// Log entries the DM can remove: attacks, spells and heals
+const REMOVABLE = new Set(['attack', 'heal']);
+export const canRemoveEntry = e => REMOVABLE.has(e.kind);
+
 const REDUCERS = {
   // ---------------- Battle map ----------------
   'battle.paint'(s, op) {
@@ -543,148 +618,7 @@ const REDUCERS = {
     // Players receive an already-resolved copy just to play the animation;
     // the real state changes reach them in a redacted 'patch' message.
     if (op.fx) return;
-    const b = s.battle;
-    const actor = b.tokens[op.actorId];
-    const av = actor ? tokenView(s, actor) : null;
-    const actorName = av?.name || op.actorName || 'Someone';
-    // Players don't learn who a hidden creature is from the log: their copy
-    // says "Something attacks …" and leaves out hidden targets entirely
-    const actorHidden = !!actor?.hidden;
-    const a = op.action || {};
-    const aKey = actor ? statKeyFor(actor) : 'npc:' + actorName.toLowerCase();
-    const aStats = actorStats(s, aKey, actorName, !!actor?.charId);
-    const enc = currentEncounter(s);
-
-    if (a.slot > 0 && actor?.charId) {
-      const ch = s.party.chars[actor.charId];
-      const slot = a.pact ? ch?.pact : ch?.slots?.find(x => x.level === a.slot);
-      if (slot && slot.used < slot.max) slot.used++;
-    }
-    if (a.slot > 0 || a.kind === 'spell' || a.kind === 'save' || a.isSpell) aStats.spells++;
-    if (a.conc && actor) {
-      // Starting a concentration spell ends the previous one
-      const rec = creatureRecord(s, actor);
-      if ((rec.conditions || []).includes('concentrating') && rec.concentration && rec.concentration !== a.conc) {
-        pushLog(s, op, { kind: 'conc', text: `${actorName} stops concentrating on ${rec.concentration}.`, ...(actorHidden && { secret: true }) });
-      }
-      addCondition(rec, 'concentrating');
-      rec.concentration = a.conc;
-      rec.concChecks = [];
-    }
-    if (actor && b.combat.active) {
-      const ts = b.combat.turnState[actor.id] ||= {};
-      if (a.cost === 'bonus') ts.bonus = true;
-      else if (isWeaponAttack(a)) {
-        // Extra Attack: the Attack action is spent once every attack is made
-        ts.attacks = (ts.attacks || 0) + 1;
-        if (ts.attacks >= (av.attacksPerAction || 1)) ts.action = true;
-      } else ts.action = true;
-    }
-    // Lay on Hands heals from the paladin's pool, never more than is left in it
-    const lohCh = a.loh && actor?.charId ? s.party.chars[actor.charId] : null;
-    const lohPool = lohCh ? layOnHandsOf(lohCh) : null;
-    let lohLeft = lohPool ? lohPool.max - lohPool.used : Infinity;
-
-    const parts = [];
-    const playerParts = [];
-    for (const r of op.results || []) {
-      const tgt = b.tokens[r.targetId];
-      const tv = tgt ? tokenView(s, tgt) : null;
-      const tName = tv?.name || r.targetName || 'target';
-      const tgtHidden = !!tgt?.hidden;
-
-      if (a.kind === 'heal') {
-        if (lohPool) { r.heal = Math.max(0, Math.min(lohLeft, r.heal | 0)); lohLeft -= r.heal; }
-        const healed = tgt ? healCreature(s, tgt, r.heal) : r.heal;
-        aStats.healing += healed;
-        parts.push(`${tName} +${healed} HP`);
-        if (!tgtHidden) playerParts.push(parts.at(-1));
-        continue;
-      }
-
-      resolveOutcome(r, a, tv);
-      let desc = tName;
-      // cond: flags land on a hit, a failed save, or any target of an auto effect
-      const landed = r.attack ? r.hit : r.save ? !r.save.success : a.kind === 'auto';
-      if (r.attack) {
-        aStats.attacks++;
-        recordD20(s, op.by, r.attack.rolls);
-        if (r.crit) aStats.crits++;
-        if (r.attack.value === 1) aStats.fumbles++;
-        if (r.hit) aStats.hits++;
-        // Monster AC stays out of the log — players can read it
-        const vs = tgt && statsVisibleToPlayers(tgt) ? ` vs AC ${r.ac}` : '';
-        desc += ` (${r.attack.total}${vs}${r.cover ? `, ${COVER_NOTE[r.cover]}` : ''}: ${r.crit ? 'CRIT' : r.hit ? 'hit' : 'miss'})`;
-      } else if (r.save) {
-        desc += ` (${r.save.ability.toUpperCase()} save ${r.save.total} vs DC ${r.save.dc}${r.cover ? `, ${COVER_NOTE[r.cover]}` : ''}: ${r.save.success ? 'saved' : 'failed'})`;
-      }
-
-      if (r.damage > 0 && tgt) {
-        const res = damageCreature(s, tgt, r.damage, r.crit);
-        const tKey = statKeyFor(tgt);
-        actorStats(s, tKey, tName, !!tgt.charId).dmgTaken += res.dealt;
-        aStats.dmgDealt += res.dealt;
-        if (r.damage > aStats.maxHit) {
-          aStats.maxHit = r.damage;
-          aStats.maxHitDesc = `${a.name} → ${tName}`;
-        }
-        desc += ` — ${damageNote(r, a)}`;
-        if (enc) enc.damage[actorName] = (enc.damage[actorName] || 0) + res.dealt;
-        if (res.downed) {
-          actorStats(s, tKey, tName, true).downs++;
-          s.stats.party.downs++;
-          desc += ' — DOWNED';
-          pushLog(s, op, { kind: 'death', text: `${tName} falls unconscious!`, ...(tgtHidden && { secret: true }) });
-        }
-        if (res.killed) {
-          aStats.kills++;
-          if (!tgt.charId) s.stats.party.kills++;
-          desc += ' — SLAIN';
-          if (enc) enc.kills.push({ by: actorName, target: tName });
-          pushLog(s, op, {
-            kind: 'death', text: `${tName} was slain by ${actorName}.`,
-            ...(tgtHidden ? { secret: true } : actorHidden && { playerText: `${tName} was slain by something.` }),
-          });
-          if (tgt.charId) {
-            const during = enc ? ' during ' + enc.name : '';
-            pushAdventure(s, op, {
-              icon: 'skull', title: `${tName} has died`, text: `Slain by ${actorName}${during}.`,
-              ...(actorHidden && { playerText: `Slain by something${during}.` }),
-            });
-          }
-        }
-        if (res.deathFail) desc += ` (+${res.deathFail} death save failure)`;
-        concentrationLog(s, op, tName, res, tgtHidden);
-      } else if (r.damage > 0) {
-        desc += ` — ${damageNote(r, a)}`;
-      }
-      if (landed && a.conds?.length && tgt) {
-        const rec = creatureRecord(s, tgt);
-        if (!(rec.conditions || []).includes('dead')) {
-          for (const c of a.conds) addCondition(rec, c);
-          desc += ` — ${a.conds.join(', ')}`;
-        }
-      }
-      parts.push(desc);
-      if (!tgtHidden) playerParts.push(desc);
-    }
-
-    if (lohPool) lohCh.layOnHands = { max: lohPool.max, used: lohPool.max - lohLeft };
-
-    const verb = a.kind === 'heal' ? 'heals with' : a.kind === 'save' ? 'casts' : 'uses';
-    const entry = {
-      kind: a.kind === 'heal' ? 'heal' : 'attack',
-      actor: actorName,
-      text: `${actorName} ${verb} ${a.name}${parts.length ? ': ' + parts.join('; ') : ''}`,
-    };
-    if (actorHidden) {
-      // Nothing visible happened (e.g. a hidden creature buffing another) → players see nothing
-      if (!playerParts.length) entry.secret = true;
-      else entry.playerText = `Something ${a.kind === 'heal' ? 'heals' : 'attacks'} ${playerParts.join('; ')}`;
-    } else if (playerParts.length < parts.length) {
-      entry.playerText = `${actorName} ${verb} ${a.name}${playerParts.length ? ': ' + playerParts.join('; ') : ''}`;
-    }
-    pushLog(s, op, entry);
+    recordUndo(s, op, () => resolveBattleAction(s, op));
   },
 
   'battle.setInit'(s, op) {
@@ -1518,6 +1452,38 @@ const REDUCERS = {
   'monster.remove'(s, op) { delete s.monsters[op.id]; },
 
   // ---------------- Logs ----------------
+  // DM: take an attack, spell or heal out of the log, with the deaths and
+  // concentration checks it logged, and out of the stats. HP on the map stays.
+  'log.remove'(s, op) {
+    const entry = s.log.find(e => e.id === op.entry);
+    if (!entry || !canRemoveEntry(entry)) return;
+    const opId = entry.id.slice(0, entry.id.lastIndexOf(':'));
+    s.log = s.log.filter(e => !e.id.startsWith(opId + ':'));
+    if (entry.undo) undoStats(s, opId, entry.undo);
+  },
+  // DM: wipe a creature's combat numbers (op.actor, a stats key) or a player's
+  // dice luck (op.dice, their name). The party's totals lose its share: times
+  // downed, and for a hero the foes they slew.
+  'stats.clear'(s, op) {
+    const { actors, dice, party } = s.stats;
+    const a = op.actor != null && Object.hasOwn(actors, op.actor) ? actors[op.actor] : null;
+    if (a) {
+      takeBack(party, { downs: a.downs, kills: a.isPC ? a.kills : 0 });
+      delete actors[op.actor];
+    }
+    if (op.dice != null && Object.hasOwn(dice, op.dice)) delete dice[op.dice];
+    // Removing an older hit later mustn't take the same numbers out again
+    for (const { undo } of s.log) {
+      if (!undo) continue;
+      const mine = a && undo.actors[op.actor];
+      if (mine) {
+        takeBack(undo.party, { downs: mine.downs || 0, kills: a.isPC ? mine.kills || 0 : 0 });
+        delete undo.actors[op.actor];
+      }
+      if (a && undo.hit?.key === op.actor) { delete undo.hit; delete undo.record; }
+      if (op.dice != null) delete undo.dice[op.dice];
+    }
+  },
   'log.add'(s, op) { pushLog(s, op, { kind: 'note', text: String(op.text || '').slice(0, 2000) }); },
 
   'dice.roll'(s, op) {
@@ -1557,6 +1523,151 @@ const REDUCERS = {
     if (op.patch.settings) Object.assign(s.meta.settings, op.patch.settings);
   },
 };
+
+function resolveBattleAction(s, op) {
+  const b = s.battle;
+  const actor = b.tokens[op.actorId];
+  const av = actor ? tokenView(s, actor) : null;
+  const actorName = av?.name || op.actorName || 'Someone';
+  // Players don't learn who a hidden creature is from the log: their copy
+  // says "Something attacks …" and leaves out hidden targets entirely
+  const actorHidden = !!actor?.hidden;
+  const a = op.action || {};
+  const aKey = actor ? statKeyFor(actor) : 'npc:' + actorName.toLowerCase();
+  const aStats = actorStats(s, aKey, actorName, !!actor?.charId);
+  const enc = currentEncounter(s);
+
+  if (a.slot > 0 && actor?.charId) {
+    const ch = s.party.chars[actor.charId];
+    const slot = a.pact ? ch?.pact : ch?.slots?.find(x => x.level === a.slot);
+    if (slot && slot.used < slot.max) slot.used++;
+  }
+  if (a.slot > 0 || a.kind === 'spell' || a.kind === 'save' || a.isSpell) aStats.spells++;
+  if (a.conc && actor) {
+    // Starting a concentration spell ends the previous one
+    const rec = creatureRecord(s, actor);
+    if ((rec.conditions || []).includes('concentrating') && rec.concentration && rec.concentration !== a.conc) {
+      pushLog(s, op, { kind: 'conc', text: `${actorName} stops concentrating on ${rec.concentration}.`, ...(actorHidden && { secret: true }) });
+    }
+    addCondition(rec, 'concentrating');
+    rec.concentration = a.conc;
+    rec.concChecks = [];
+  }
+  if (actor && b.combat.active) {
+    const ts = b.combat.turnState[actor.id] ||= {};
+    if (a.cost === 'bonus') ts.bonus = true;
+    else if (isWeaponAttack(a)) {
+      // Extra Attack: the Attack action is spent once every attack is made
+      ts.attacks = (ts.attacks || 0) + 1;
+      if (ts.attacks >= (av.attacksPerAction || 1)) ts.action = true;
+    } else ts.action = true;
+  }
+  // Lay on Hands heals from the paladin's pool, never more than is left in it
+  const lohCh = a.loh && actor?.charId ? s.party.chars[actor.charId] : null;
+  const lohPool = lohCh ? layOnHandsOf(lohCh) : null;
+  let lohLeft = lohPool ? lohPool.max - lohPool.used : Infinity;
+
+  const parts = [];
+  const playerParts = [];
+  for (const r of op.results || []) {
+    const tgt = b.tokens[r.targetId];
+    const tv = tgt ? tokenView(s, tgt) : null;
+    const tName = tv?.name || r.targetName || 'target';
+    const tgtHidden = !!tgt?.hidden;
+
+    if (a.kind === 'heal') {
+      if (lohPool) { r.heal = Math.max(0, Math.min(lohLeft, r.heal | 0)); lohLeft -= r.heal; }
+      const healed = tgt ? healCreature(s, tgt, r.heal) : r.heal;
+      aStats.healing += healed;
+      parts.push(`${tName} +${healed} HP`);
+      if (!tgtHidden) playerParts.push(parts.at(-1));
+      continue;
+    }
+
+    resolveOutcome(r, a, tv);
+    let desc = tName;
+    // cond: flags land on a hit, a failed save, or any target of an auto effect
+    const landed = r.attack ? r.hit : r.save ? !r.save.success : a.kind === 'auto';
+    if (r.attack) {
+      aStats.attacks++;
+      recordD20(s, op.by, r.attack.rolls);
+      if (r.crit) aStats.crits++;
+      if (r.attack.value === 1) aStats.fumbles++;
+      if (r.hit) aStats.hits++;
+      // Monster AC stays out of the log — players can read it
+      const vs = tgt && statsVisibleToPlayers(tgt) ? ` vs AC ${r.ac}` : '';
+      desc += ` (${r.attack.total}${vs}${r.cover ? `, ${COVER_NOTE[r.cover]}` : ''}: ${r.crit ? 'CRIT' : r.hit ? 'hit' : 'miss'})`;
+    } else if (r.save) {
+      desc += ` (${r.save.ability.toUpperCase()} save ${r.save.total} vs DC ${r.save.dc}${r.cover ? `, ${COVER_NOTE[r.cover]}` : ''}: ${r.save.success ? 'saved' : 'failed'})`;
+    }
+
+    if (r.damage > 0 && tgt) {
+      const res = damageCreature(s, tgt, r.damage, r.crit);
+      const tKey = statKeyFor(tgt);
+      actorStats(s, tKey, tName, !!tgt.charId).dmgTaken += res.dealt;
+      aStats.dmgDealt += res.dealt;
+      if (r.damage > aStats.maxHit) {
+        aStats.maxHit = r.damage;
+        aStats.maxHitDesc = `${a.name} → ${tName}`;
+      }
+      desc += ` — ${damageNote(r, a)}`;
+      if (enc) enc.damage[actorName] = (enc.damage[actorName] || 0) + res.dealt;
+      if (res.downed) {
+        actorStats(s, tKey, tName, true).downs++;
+        s.stats.party.downs++;
+        desc += ' — DOWNED';
+        pushLog(s, op, { kind: 'death', text: `${tName} falls unconscious!`, ...(tgtHidden && { secret: true }) });
+      }
+      if (res.killed) {
+        aStats.kills++;
+        if (!tgt.charId) s.stats.party.kills++;
+        desc += ' — SLAIN';
+        if (enc) enc.kills.push({ by: actorName, target: tName });
+        pushLog(s, op, {
+          kind: 'death', text: `${tName} was slain by ${actorName}.`,
+          ...(tgtHidden ? { secret: true } : actorHidden && { playerText: `${tName} was slain by something.` }),
+        });
+        if (tgt.charId) {
+          const during = enc ? ' during ' + enc.name : '';
+          pushAdventure(s, op, {
+            icon: 'skull', title: `${tName} has died`, text: `Slain by ${actorName}${during}.`,
+            ...(actorHidden && { playerText: `Slain by something${during}.` }),
+          });
+        }
+      }
+      if (res.deathFail) desc += ` (+${res.deathFail} death save failure)`;
+      concentrationLog(s, op, tName, res, tgtHidden);
+    } else if (r.damage > 0) {
+      desc += ` — ${damageNote(r, a)}`;
+    }
+    if (landed && a.conds?.length && tgt) {
+      const rec = creatureRecord(s, tgt);
+      if (!(rec.conditions || []).includes('dead')) {
+        for (const c of a.conds) addCondition(rec, c);
+        desc += ` — ${a.conds.join(', ')}`;
+      }
+    }
+    parts.push(desc);
+    if (!tgtHidden) playerParts.push(desc);
+  }
+
+  if (lohPool) lohCh.layOnHands = { max: lohPool.max, used: lohPool.max - lohLeft };
+
+  const verb = a.kind === 'heal' ? 'heals with' : a.kind === 'save' ? 'casts' : 'uses';
+  const entry = {
+    kind: a.kind === 'heal' ? 'heal' : 'attack',
+    actor: actorName,
+    text: `${actorName} ${verb} ${a.name}${parts.length ? ': ' + parts.join('; ') : ''}`,
+  };
+  if (actorHidden) {
+    // Nothing visible happened (e.g. a hidden creature buffing another) → players see nothing
+    if (!playerParts.length) entry.secret = true;
+    else entry.playerText = `Something ${a.kind === 'heal' ? 'heals' : 'attacks'} ${playerParts.join('; ')}`;
+  } else if (playerParts.length < parts.length) {
+    entry.playerText = `${actorName} ${verb} ${a.name}${playerParts.length ? ': ' + playerParts.join('; ') : ''}`;
+  }
+  pushLog(s, op, entry);
+}
 
 const FROZEN = 'The party is frozen until the trap is dealt with';
 
@@ -1751,7 +1862,7 @@ export function redactSection(key, value, state) {
 // `playerText` replaces the text, `secret` drops the entry for players
 export function redactEntries(entries) {
   const out = [];
-  for (const e of entries) {
+  for (const { undo, ...e } of entries) {
     if (e.secret) continue;
     if (e.playerText === undefined) { out.push(e); continue; }
     const { playerText, ...rest } = e;
@@ -1815,6 +1926,10 @@ export function playerMessages(op, before, state) {
     case 'npc.upsert':
     case 'npc.remove':
       return [section('npcs'), section('adventure')];
+    case 'log.remove':
+      return [section('log'), section('stats'), section('encounters')];
+    case 'stats.clear':
+      return [section('stats')];
     case 'encounter.update':
       return [section('encounters')];
     case 'hex.paint':

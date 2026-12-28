@@ -279,6 +279,12 @@ h3 { font-size: 15px; }
 .log-feed.full { max-height: none; padding: 6px; }
 .log-line { display: flex; gap: 8px; padding: 6px 4px; border-bottom: 1px solid rgba(255,255,255,0.04); line-height: 1.4; }
 .log-line .ic { width: 18px; text-align: center; flex-shrink: 0; }
+.log-line .log-remove { align-self: flex-start; padding: 0 4px; font-size: 11px; opacity: 0.45; }
+.log-line .log-remove:hover, .log-line .log-remove:focus-visible { opacity: 1; }
+.test-bar { display: flex; align-items: center; gap: 10px; padding: 8px 12px; border-bottom: 1px solid var(--border); }
+.test-bar.on { background: rgba(245,166,35,0.14); }
+.test-bar small { display: block; color: var(--text2); font-size: 11px; line-height: 1.35; }
+.battle-stage.testing::after { content: ''; position: absolute; inset: 0; border: 3px dashed var(--gold); pointer-events: none; z-index: 4; }
 .log-line small { color: var(--muted); font-size: 10.5px; }
 .log-line.kind-death { color: #ff9d9d; }
 .log-line.kind-heal { color: #9dffc4; }

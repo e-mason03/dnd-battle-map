@@ -2,8 +2,8 @@
 // Stats — hero numbers, party leaderboards, awards, dice luck
 // ============================================================
 
-import { store, subscribe } from '../store.js';
-import { h } from '../ui/dom.js';
+import { store, subscribe, dispatch, isDM } from '../store.js';
+import { h, confirmDialog } from '../ui/dom.js';
 
 let root;
 
@@ -18,7 +18,7 @@ function render() {
   if (!store.state || !root) return;
   const s = store.state;
   const p = s.stats.party;
-  const actors = Object.values(s.stats.actors);
+  const actors = Object.entries(s.stats.actors).map(([key, a]) => ({ ...a, key }));
   const pcs = actors.filter(a => a.isPC);
   const foes = actors.filter(a => !a.isPC);
   const sessions = s.adventure.filter(e => e.kind === 'session').length;
@@ -34,7 +34,7 @@ function render() {
     tile('Foes slain', p.kills), tile('Times downed', p.downs), tile('Miles traveled', miles, `${p.hexes || 0} hexes`),
     tile('Days on the road', p.days), tile('Dice rolled', totalDice)));
 
-  if (!pcs.length && !dice.length) {
+  if (!pcs.length && !dice.length && !(isDM() && foes.length)) {
     root.append(h('div', { class: 'empty' }, h('div', { class: 'big-icon' }, '📊'), h('h3', {}, 'No numbers yet'),
       h('p', {}, 'Fight something on the Battle Map, roll some dice, travel the hexcrawl — the stats fill themselves in.')));
     return;
@@ -57,32 +57,46 @@ function render() {
         board('Hit rate', pcs.filter(a => a.attacks >= 3), a => Math.round(a.hits / a.attacks * 100), '%'),
         board('Critical hits', pcs, a => a.crits)));
 
-    root.append(h('h3', { class: 'sub-head' }, '📋 All numbers'),
-      h('div', { class: 'table-wrap card' }, h('table', { class: 'data' },
-        h('thead', {}, h('tr', {}, ['Hero', 'Dealt', 'Taken', 'Healed', 'Kills', 'Downs', 'Attacks', 'Hit %', 'Crits', 'Nat 1s', 'Spells', 'Biggest hit'].map(t => h('th', {}, t)))),
-        h('tbody', {}, pcs.sort((a, b) => b.dmgDealt - a.dmgDealt).map(a => h('tr', {},
-          h('td', {}, a.name), h('td', {}, a.dmgDealt), h('td', {}, a.dmgTaken), h('td', {}, a.healing), h('td', {}, a.kills), h('td', {}, a.downs),
-          h('td', {}, a.attacks), h('td', {}, a.attacks ? Math.round(a.hits / a.attacks * 100) + '%' : '—'), h('td', {}, a.crits), h('td', {}, a.fumbles),
-          h('td', {}, a.spells), h('td', {}, a.maxHit ? `${a.maxHit} (${a.maxHitDesc})` : '—')))))));
+    root.append(h('h3', { class: 'sub-head' }, '📋 All numbers'), numbersTable('Hero', pcs));
   }
 
   if (dice.length) {
     root.append(h('h3', { class: 'sub-head' }, '🎲 Dice luck'),
       h('div', { class: 'table-wrap card' }, h('table', { class: 'data' },
-        h('thead', {}, h('tr', {}, ['Player', 'd20s', 'Average d20', 'vs. expected', 'Nat 20s', 'Nat 1s', 'All dice'].map(t => h('th', {}, t)))),
+        h('thead', {}, h('tr', {}, ['Player', 'd20s', 'Average d20', 'vs. expected', 'Nat 20s', 'Nat 1s', 'All dice', ...(isDM() ? [''] : [])].map(t => h('th', {}, t)))),
         h('tbody', {}, dice.sort((a, b) => avg(b[1]) - avg(a[1])).map(([name, d]) => {
           const av = avg(d);
           const diff = d.d20s ? av - 10.5 : 0;
           return h('tr', {}, h('td', {}, name), h('td', {}, d.d20s), h('td', {}, d.d20s ? av.toFixed(2) : '—'),
             h('td', { class: diff > 0.5 ? 'good' : diff < -0.5 ? 'bad' : '' }, d.d20s ? (diff >= 0 ? '▲ +' : '▼ ') + diff.toFixed(2) : '—'),
-            h('td', {}, d.nat20), h('td', {}, d.nat1), h('td', {}, d.dice));
+            h('td', {}, d.nat20), h('td', {}, d.nat1), h('td', {}, d.dice),
+            clearCell({ dice: name }, `${name}'s dice luck`, 'Every die they have rolled is forgotten.'));
         })))));
   }
 
   if (foes.length) {
     const top = [...foes].sort((a, b) => b.dmgDealt - a.dmgDealt).slice(0, 8).filter(f => f.dmgDealt > 0);
     if (top.length) root.append(h('h3', { class: 'sub-head' }, '👹 Most dangerous foes'), h('div', { class: 'board-grid one' }, board('Damage dealt to the party', top, a => a.dmgDealt)));
+    if (isDM()) root.append(h('h3', { class: 'sub-head' }, '🐾 Creatures'), numbersTable('Creature', foes),
+      h('p', { class: 'hint' }, 'Only you see this table. Creatures with the same name share a row.'));
   }
+}
+
+function numbersTable(who, list) {
+  const pct = a => (a.attacks ? Math.round(a.hits / a.attacks * 100) + '%' : '—');
+  return h('div', { class: 'table-wrap card' }, h('table', { class: 'data' },
+    h('thead', {}, h('tr', {}, [who, 'Dealt', 'Taken', 'Healed', 'Kills', 'Downs', 'Attacks', 'Hit %', 'Crits', 'Nat 1s', 'Spells', 'Biggest hit', ...(isDM() ? [''] : [])].map(t => h('th', {}, t)))),
+    h('tbody', {}, [...list].sort((a, b) => b.dmgDealt - a.dmgDealt).map(a => h('tr', {},
+      [a.name, a.dmgDealt, a.dmgTaken, a.healing, a.kills, a.downs, a.attacks, pct(a), a.crits, a.fumbles, a.spells, a.maxHit ? `${a.maxHit} (${a.maxHitDesc})` : '—'].map(v => h('td', {}, v)),
+      clearCell({ actor: a.key }, `${a.name}'s numbers`, a.isPC ? 'Their kills and downs come out of the party totals too. Dice luck is cleared separately.' : 'The party totals keep the foes slain.'))))));
+}
+
+// DM: a row's ✕, which wipes its numbers. what: { actor: key } or { dice: player }
+function clearCell(what, label, note) {
+  if (!isDM()) return null;
+  return h('td', {}, h('button', { class: 'icon-btn', title: `Clear ${label}`, onclick: async () => {
+    if (await confirmDialog(`Clear ${label}? ${note} The log and encounter history stay. This can't be undone.`, 'Clear', true)) dispatch({ type: 'stats.clear', ...what });
+  } }, '✕'));
 }
 
 const avg = d => (d.d20s ? d.d20Sum / d.d20s : 0);

@@ -2,7 +2,7 @@
 // Room API (create/join/upload) + WebSocket connection
 // ============================================================
 
-import { store, emit, receiveOp, receivePatch, setSender } from './store.js';
+import { store, emit, receiveRemoteOp, receiveState, receiveSection, receivePatch, setSender } from './store.js';
 import { toast } from './ui/dom.js';
 
 const SESSION_KEY = 'dnd-room-session';
@@ -138,16 +138,15 @@ export function connect(onFirstSync) {
     const msg = JSON.parse(ev.data);
     switch (msg.type) {
       case 'sync':
-        store.state = msg.state;
         store.me = msg.me;
-        emit(['*']);
+        receiveState(msg.state);
         if (first) { first = false; onFirstSync?.(); }
         break;
       case 'section':
-        if (store.state) { store.state[msg.key] = msg.value; emit([msg.key]); }
+        if (store.state) receiveSection(msg.key, msg.value);
         break;
       case 'op':
-        if (store.state) receiveOp(msg.op, false);
+        if (store.state) receiveRemoteOp(msg.op);
         break;
       case 'patch':
         if (store.state) receivePatch(msg);

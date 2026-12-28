@@ -2,7 +2,7 @@
 // App shell — room gate, top navigation, view switching
 // ============================================================
 
-import { store, subscribe, dispatch, isDM } from './store.js';
+import { store, subscribe, dispatch, isDM, showTest } from './store.js';
 import { createRoom, joinRoom, checkSession, savedSession, forgetSession, connect, resync } from './net.js';
 import { h, $, $$, toast, openModal, field } from './ui/dom.js';
 import { mountDice } from './ui/dice.js';
@@ -92,6 +92,7 @@ function showView(name) {
   current = name;
   for (const v of VIEWS) $('#view-' + v).hidden = v !== name;
   $$('.nav-btn').forEach(b => b.classList.toggle('active', b.dataset.view === name));
+  showTest(name === 'battle');
   showBattle(name === 'battle');
   showDungeon(name === 'dungeon');
   showHex(name === 'hex');

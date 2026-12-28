@@ -6,7 +6,7 @@
 // in the Build tab (rooms, hallways, exits, walls, monsters).
 // ============================================================
 
-import { store, subscribe, onOp, dispatch, isDM, avatarOf } from '../store.js';
+import { store, subscribe, onOp, dispatch, isDM, avatarOf, endTest } from '../store.js';
 import { tokenView, travelVoters } from '../core/ops.js';
 import {
   DIRS, OPPOSITE, DIR_NAME, STEP, LOCATION_KINDS, DUNGEON_AMBIENT, TORCH_MINUTES,
@@ -1086,6 +1086,7 @@ async function fightHere() {
     const tid = 't-' + uid(8);
     tokens[tid] = { ...rest, id: tid, conditions: t.conditions || [] };
   }
+  endTest();   // a test on the Battle tab would hide the fight
   dispatch({ type: 'battle.setMap', map: { width: loc.width, height: loc.height, cells: loc.cells, bg: null, vision: { mode: 'light', ambient: loc.ambient || 'dark' } }, tokens });
   location.hash = '#battle';
 }

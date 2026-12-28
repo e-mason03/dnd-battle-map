@@ -5,7 +5,7 @@
 //   → dice are rolled, the result animates for everyone
 // ============================================================
 
-import { store, subscribe, onOp, dispatch, isDM, canEdit, myToken, avatarOf } from '../store.js';
+import { store, subscribe, onOp, dispatch, isDM, canEdit, myToken, avatarOf, inTest } from '../store.js';
 import { tokenView, healthFraction, healthLabel, isWeaponAttack } from '../core/ops.js';
 import { layOnHandsOf, LAY_ON_HANDS } from '../core/classes.js';
 import { createArtCard, tokenTipHtml } from './tokenInfo.js';
@@ -78,6 +78,7 @@ export function mountBattle(root) {
       visionStale = true;
       if (changed.has('*') || changed.has('map')) mapRev++;
       if (ui.selectedId && !store.state.battle.tokens[ui.selectedId]) ui.selectedId = null;
+      wrap.classList.toggle('testing', inTest());
       if (changed.has('*') && !centered) { centerMap(); centered = true; }
       renderHotbar();
       renderInitBar();
@@ -487,7 +488,7 @@ function bindInput() {
     }
 
     if (e.altKey) {
-      sendRaw({ type: 'fx', fx: { kind: 'ping', x, y } });
+      if (!inTest()) sendRaw({ type: 'fx', fx: { kind: 'ping', x, y } });
       fx.ping(x, y);
       return;
     }
